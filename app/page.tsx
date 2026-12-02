@@ -1,16 +1,15 @@
 "use client";
 
 import { useRef, useState, type FormEvent } from "react";
-import { AMAZON_LINK_ERROR, amazonShortUrl, amazonUrl, PIN, PIN_FORMAT, type CompareEvent, type Observation, type Offer, type Result, type Retailer } from "../lib/domain.ts";
+import { AMAZON_LINK_ERROR, amazonShortUrl, amazonUrl, PIN, PIN_FORMAT, type CompareEvent, type Observation, type Offer, type Result } from "../lib/domain.ts";
 
 const money = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 });
 const timestamp = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" });
 const statuses = {
   in_stock: "In stock",
   out_of_stock: "Out of stock",
-  not_listed: "No exact match found",
   not_deliverable: "Doesn’t deliver here",
-  unverified: "Couldn’t verify",
+  unverified: "Availability unverified",
 };
 
 function Price({ observation }: { observation: Observation }) {
@@ -35,7 +34,7 @@ function verifiedTotal(offer: Offer | undefined) {
   return offer.price !== null && offer.fee !== null ? offer.price + offer.fee : null;
 }
 
-function AmazonCard({ source, loading }: { source: Observation; loading: boolean }) {
+function AmazonCard({ source }: { source: Observation }) {
   const { model, watchCode, screen, ram, storage, colour, size } = source.identity;
   const facts = [model, watchCode, screen && screen + " inch", ram && ram + " GB RAM", storage && storage + " GB storage",
     colour, size && "Size " + size].filter(Boolean);
@@ -52,9 +51,7 @@ function AmazonCard({ source, loading }: { source: Observation; loading: boolean
         <p className="store-label">Amazon India</p>
         <h2 id="source-name">{source.identity.name}</h2>
         {facts.length > 0 && <p className="facts">{facts.join(" · ")}</p>}
-        <p className="detail">{source.evidence !== "search_index" ? availability : loading
-          ? "Product found in search. Checking Amazon price and stock…"
-          : "Product found in search. Live Amazon price and stock couldn’t be verified."}</p>
+        <p className="detail">{availability}</p>
         <a href={source.url} target="_blank" rel="noreferrer">Open Amazon listing <span aria-hidden="true">↗</span></a>
       </div>
       <Price observation={source} />
@@ -62,61 +59,26 @@ function AmazonCard({ source, loading }: { source: Observation; loading: boolean
   );
 }
 
-function RetailerEvidence({ result }: { result: Result }) {
-  const { observation, listing, similar } = result;
-  return (
-    <>
-      {observation && (
-        <div className="card-footer">
-          <a href={observation.url} target="_blank" rel="noreferrer">Open product <span aria-hidden="true">↗</span></a>
-          <span className="detail">{timestamp.format(new Date(observation.offer.checkedAt))} IST</span>
-        </div>
-      )}
-      {listing && !observation && (
-        <div className="card-footer">
-          <a href={listing.url} target="_blank" rel="noreferrer">Open retailer listing <span aria-hidden="true">↗</span></a>
-          {listing.price !== undefined && <span className="detail">Listed at {money.format(listing.price / 100)}</span>}
-        </div>
-      )}
-      {!!similar?.length && (
-        <div className="similar">
-          <h4>Similar products on Flipkart</h4>
-          <ul>{similar.map(item => (
-            <li key={item.url}><a href={item.url} target="_blank" rel="noreferrer">{item.title} <span aria-hidden="true">↗</span></a></li>
-          ))}</ul>
-        </div>
-      )}
-    </>
-  );
-}
-
-function RetailerStatus({ result, pending }: { result?: Result; pending: boolean }) {
-  if (pending) return <span className="status checking">Checking</span>;
-  if (!result) return null;
-  return <span className={"status " + result.status}>{result.listing ? "Model listed" : statuses[result.status]}</span>;
-}
-
-function Card({ retailer, result, pending, source, onRetry }: {
-  retailer: Retailer; result?: Result; pending: boolean; source: Observation; onRetry?: () => void;
-}) {
-  const observed = result?.observation;
+function Card({ result, source }: { result: Result; source: Observation }) {
+  const { retailer, observation, status, reason } = result;
   const amazonTotal = verifiedTotal(source.offer);
-  const retailerTotal = result?.status === "in_stock" ? verifiedTotal(observed?.offer) : null;
+  const retailerTotal = status === "in_stock" ? verifiedTotal(observation.offer) : null;
   const delta = amazonTotal !== null && retailerTotal !== null ? retailerTotal - amazonTotal : null;
   return (
-    <article className="card retailer-card" aria-busy={pending}>
+    <article className="card retailer-card">
       <div className="retailer-head">
         <h3>{retailer.name}</h3>
-        <RetailerStatus result={result} pending={pending} />
+        <span className={"status " + status}>{statuses[status]}</span>
       </div>
-      {observed && <Price observation={observed} />}
+      <p className="detail">{observation.identity.name}</p>
+      <Price observation={observation} />
       {delta !== null && <p className="detail">{delta === 0 ? "Same total as Amazon"
         : money.format(Math.abs(delta) / 100) + (delta < 0 ? " less than Amazon" : " more than Amazon")}</p>}
-      {result?.reason && <p className="detail">{result.reason}</p>}
-      {result && <RetailerEvidence result={result} />}
-      {result?.status === "unverified" && onRetry && (
-        <button className="retry" type="button" onClick={onRetry} disabled={pending}>Retry {retailer.name}</button>
-      )}
+      {reason && <p className="detail">{reason}</p>}
+      <div className="card-footer">
+        <a href={observation.url} target="_blank" rel="noreferrer">Open product <span aria-hidden="true">↗</span></a>
+        <span className="detail">{timestamp.format(new Date(observation.offer.checkedAt))} IST</span>
+      </div>
     </article>
   );
 }
@@ -180,10 +142,10 @@ function DeliveryLocation({ pin, onChange }: { pin: string; onChange(value: stri
   );
 }
 
-async function readComparison(url: string, pin: string, retailer: string | undefined, signal: AbortSignal, emit: (event: CompareEvent) => void) {
+async function readComparison(url: string, pin: string, signal: AbortSignal, emit: (event: CompareEvent) => void) {
   const response = await fetch("/api/compare", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url, pin, retailer }), signal,
+    body: JSON.stringify({ url, pin }), signal,
   });
   if (!response.ok) {
     const payload: { error?: string } = await response.json().catch(() => ({}));
@@ -210,38 +172,25 @@ export default function Home() {
   const [pin, setPin] = useState("");
   const [checkedPin, setCheckedPin] = useState(PIN);
   const [source, setSource] = useState<Observation>();
-  const [retailers, setRetailers] = useState<Retailer[]>([]);
-  const [results, setResults] = useState<Record<string, Result>>({});
-  const [pendingTarget, setPendingTarget] = useState<string>();
-  const loading = pendingTarget === "all";
+  const [results, setResults] = useState<Record<number, Result>>({});
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
-  const lastUrl = useRef("");
 
-  async function run(url: string, requestedPin: string, retailer?: string) {
+  async function run(url: string, requestedPin: string) {
     request.current?.abort();
     const active = new AbortController();
     request.current = active;
     setError("");
-    setPendingTarget(retailer ?? "all");
-    if (!retailer) {
-      lastUrl.current = url;
-      setCheckedPin(requestedPin);
-      setSource(undefined);
-      setRetailers([]);
-      setResults({});
-    }
+    setLoading(true);
+    setCheckedPin(requestedPin);
+    setSource(undefined);
+    setResults({});
     try {
-      await readComparison(url, requestedPin, retailer, active.signal, event => {
-        if (event.type === "source") {
-          lastUrl.current = event.observation.url;
-          setSource(event.observation);
-          setRetailers(event.retailers);
-          if (event.resetRetailers) setResults({});
-        }
+      await readComparison(url, requestedPin, active.signal, event => {
+        if (event.type === "source") setSource(event.observation);
         if (event.type === "retailer") {
-          const { result } = event;
-          setResults(previous => ({ ...previous, [result.retailer.host]: result }));
+          setResults(previous => ({ ...previous, [event.position]: event.result }));
         }
         if (event.type === "error") setError(event.message);
       });
@@ -249,7 +198,7 @@ export default function Home() {
       if (!active.signal.aborted) setError(failure instanceof Error ? failure.message : "Comparison failed. Try again.");
     } finally {
       if (request.current === active) {
-        setPendingTarget(undefined);
+        setLoading(false);
       }
     }
   }
@@ -269,7 +218,7 @@ export default function Home() {
     void run(url, requestedPin);
   }
 
-  const extras = Object.values(results).filter(result => result.extra);
+  const matches = Object.values(results);
   return (
     <main className="shell">
       <header className="brand-bar">
@@ -293,25 +242,17 @@ export default function Home() {
       {error && <p className="feedback error" role="alert">{error}</p>}
       {source && (
         <div className="results" aria-live="polite">
-          <AmazonCard source={source} loading={loading} />
+          <AmazonCard source={source} />
           <section aria-labelledby="comparison-title">
-            <h2 className="section-heading" id="comparison-title">Compare stores</h2>
-            <div className="cards">
-              {retailers.map(retailer => (
-                <Card key={retailer.host} retailer={retailer} result={results[retailer.host]}
-                  source={source} pending={(loading && !results[retailer.host]) || pendingTarget === retailer.host}
-                  onRetry={!pendingTarget ? () => void run(lastUrl.current, checkedPin, retailer.host) : undefined} />
-              ))}
-            </div>
-          </section>
-          {extras.length > 0 && (
-            <section aria-labelledby="other-title">
-              <h2 className="section-heading" id="other-title">Other retailers</h2>
-              <div className="cards">{extras.map(result => (
-                <Card key={result.retailer.host} retailer={result.retailer} result={result} source={source} pending={false} />
+            <h2 className="section-heading" id="comparison-title">Matching listings</h2>
+            {loading && <p className="feedback" role="status">Checking the top search results…</p>}
+            {!loading && !error && matches.length === 0 && <p className="feedback">No exact matches verified in the first five search results.</p>}
+            {matches.length > 0 && (
+              <div className="cards">{matches.map(result => (
+                <Card key={result.observation.url} result={result} source={source} />
               ))}</div>
-            </section>
-          )}
+            )}
+          </section>
         </div>
       )}
     </main>

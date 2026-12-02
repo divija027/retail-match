@@ -171,15 +171,6 @@ export function parseIdentity(name: string, lines: string[]): Identity {
   };
 }
 
-export function indexedAmazonProduct(url: string, title: string): Observation | null {
-  const name = productName(title).replace(/\s+-\s+Amazon\.in$/i, "").trim();
-  if (name.length < 12 || unavailablePage.test(name) || /^(?:amazon|online shopping)(?:\.in)?\s*[:|-]/i.test(name)) return null;
-  return {
-    url, identity: parseIdentity(name.slice(0, 360), []), evidence: "search_index",
-    offer: { price: null, fee: null, stock: "unknown", delivery: "unknown", checkedSize: null, checkedAt: new Date().toISOString() },
-  };
-}
-
 export function parseProduct(page: ProductPage, selectedSize?: string | null, pin = PIN): Observation | null {
   if (!page.title.trim() || unavailablePage.test(page.title.trim()) || page.text.length < 170) return null;
   const text = page.text.replace(/\\([_*|])/g, "$1");

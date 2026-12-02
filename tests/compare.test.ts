@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { amazonShortUrl, amazonUrl, compareIdentity, FLIPKART, productUrl, resultFor, type CompareEvent, type Identity } from "../lib/domain.ts";
-import { applyModelEvidence, rank } from "../lib/models.ts";
+import { amazonShortUrl, amazonUrl, compareIdentity, BOAT, FLIPKART, productUrl, resultFor, type CompareEvent, type Identity } from "../lib/domain.ts";
 import { categoryOf, parseIdentity, parseProduct } from "../lib/parse.ts";
 import { compare } from "../lib/compare.ts";
-import { resolveAmazonLink, search } from "../lib/providers.ts";
+import { resolveAmazonLink, shopifyRead } from "../lib/providers.ts";
 import { parseSpidra } from "../lib/spidra.ts";
 
 const tv: Identity = {
@@ -80,43 +79,6 @@ test("only one Amazon India URL can be submitted", () => {
   assert.equal(amazonUrl("  " + first + "  "), first);
   assert.equal(amazonUrl(first + "?tag=a%20b"), first);
   assert.equal(amazonUrl(first.replace("https://", "") + "/" + second.replace("https://", "")), null);
-});
-
-test("retailer queries use Firecrawl with India localization", async t => {
-  const previous = process.env.FIRECRAWL_API_KEY;
-  const previousTiny = process.env.TINYFISH_API_KEY;
-  process.env.FIRECRAWL_API_KEY = "test-key";
-  process.env.TINYFISH_API_KEY = "fallback-key";
-  t.after(() => {
-    if (previous === undefined) delete process.env.FIRECRAWL_API_KEY;
-    else process.env.FIRECRAWL_API_KEY = previous;
-    if (previousTiny === undefined) delete process.env.TINYFISH_API_KEY;
-    else process.env.TINYFISH_API_KEY = previousTiny;
-  });
-  const dork = 'site:flipkart.com Havells "BT4001"';
-  let foundExact = true;
-  t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
-    const endpoint = new URL(input);
-    if (endpoint.hostname === "api.search.tinyfish.ai") {
-      assert.equal(endpoint.searchParams.get("location"), "IN");
-      assert.equal(endpoint.searchParams.get("query"), dork);
-      return Response.json({ results: [{ title: "Havells BT4001 fallback", url: "https://www.flipkart.com/trimmer/p/itm123" }] });
-    }
-    assert.equal(input, "https://api.firecrawl.dev/v2/search");
-    const body = JSON.parse(init.body as string);
-    assert.equal(body.query, dork);
-    assert.equal(body.location, "India");
-    assert.equal(body.country, "IN");
-    return Response.json({ success: true, data: { web: [
-      { title: foundExact ? "HAVELLS BT4001" : "HAVELLS BT4001A",
-        url: "https://www.flipkart.com/trimmer/p/itmf6f0ee995ef43", description: "Beard trimmer" },
-    ] } });
-  });
-  const [hit] = await search(dork, AbortSignal.timeout(2000));
-  assert.equal(hit?.title, "HAVELLS BT4001");
-  assert.equal(hit?.snippet, "Beard trimmer");
-  foundExact = false;
-  assert.equal((await search(dork, AbortSignal.timeout(2000)))[0]?.title, "Havells BT4001 fallback");
 });
 
 test("active-content schemes and raw markup are rejected at the URL boundary", () => {
@@ -200,50 +162,12 @@ Enter Pincode For Delivery Estimates
   assert.equal(parseProduct({ title: "Site Maintenance", text, url: observed.url }), null);
 });
 
-test("LLM augmentations require exact evidence and cannot overwrite verified fields", () => {
-  const base = { ...tv, model: null, screen: null };
-  const text = "Model number UA43F5650FUXXL. Screen size 43 inches. Brand Samsung.";
-  const payload = { fields: [
-    { field: "model", value: "UA43F5650F", quote: "Model number UA43F5650FUXXL." },
-    { field: "screen", value: "43", quote: "Screen size 43 inches." },
-    { field: "brand", value: "Sony", quote: "Brand Sony." },
-  ] };
-  assert.deepEqual(applyModelEvidence(base, text, payload), { ...base, screen: 43 });
-});
-
 test("selected fashion size must be verified before treating an offer as purchasable", () => {
   const shoe: Identity = { ...tv, category: "sneakers", screen: null, colour: "Black", size: "UK 8" };
   const offer = { price: 324900, fee: null, stock: "in_stock" as const, delivery: "deliverable" as const,
     checkedAt: "2026-12-02T08:00:00.000Z", checkedSize: "UK 9" };
   assert.equal(resultFor(FLIPKART, { url: "", identity: shoe, offer }, shoe).status, "unverified");
   assert.equal(resultFor(FLIPKART, { url: "", identity: shoe, offer: { ...offer, checkedSize: "UK 8" } }, shoe).status, "in_stock");
-});
-
-test("a Jev failure preserves the embedding shortlist order", async t => {
-  const original = { sarvam: process.env.SARVAM_API_KEY, typesafe: process.env.TYPESAFE_API_KEY, embeddings: process.env.EMBEDDINGS_ENABLED };
-  t.after(() => {
-    for (const [key, value] of [["SARVAM_API_KEY", original.sarvam], ["TYPESAFE_API_KEY", original.typesafe],
-      ["EMBEDDINGS_ENABLED", original.embeddings]] as const) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  });
-  process.env.SARVAM_API_KEY = "test-key";
-  process.env.TYPESAFE_API_KEY = "test-key";
-  process.env.EMBEDDINGS_ENABLED = "true";
-  const fetch = t.mock.method(globalThis, "fetch", async () => {
-    throw new DOMException("Decision model timed out", "TimeoutError");
-  });
-  const hits = [
-    { title: "Samsung television one", snippet: "", url: "https://www.flipkart.com/tv/p/itm0001" },
-    { title: "Samsung television two", snippet: "", url: "https://www.flipkart.com/tv/p/itm0002" },
-  ];
-  const scored = await rank(tv, hits, {
-    get: async <T,>() => [0.32, 0.35] as T,
-    set: async () => {},
-  }, AbortSignal.timeout(3000));
-  assert.equal(fetch.mock.callCount(), 1);
-  assert.equal(scored[0].url, hits[1].url);
 });
 
 test("an Amazon storefront shell is rejected even if the provider returned plenty of navigation text", () => {
@@ -328,285 +252,23 @@ test("Spidra pins the Amazon offer to the requested market, ASIN and delivery lo
   assert.equal(parseSpidra(earbudsUrl, "560001", { ...nativeEarbuds, currency: "USD" })?.offer.price, null);
 });
 
-test("the boAt dork surfaces the exact official variant, with Spidra confirming Amazon afterward", async t => {
-  const keys = ["SPIDRA_API_KEY", "TINYFISH_API_KEY", "DATABASE_URL", "FIRECRAWL_API_KEY"] as const;
-  const original = keys.map(key => process.env[key]);
-  t.after(() => keys.forEach((key, i) => {
-    if (original[i] === undefined) delete process.env[key];
-    else process.env[key] = original[i];
-  }));
-  process.env.SPIDRA_API_KEY = "test-key";
-  process.env.TINYFISH_API_KEY = "test-key";
-  for (const key of keys.slice(2)) delete process.env[key];
-  const store = "https://www.boat-lifestyle.com/products/boat-airdopes-plus-222";
-  const storefront = {
-    title: "boAt Airdopes Plus 222 | Wireless Earbuds",
-    options: [{ name: "Color", position: 1 }],
-    variants: [
-      { id: 123, options: ["Ivory White"], barcode: "8905650132502", price: 99900, available: true },
-      { id: 124, options: ["Carbon Black"], barcode: "8905650132496", price: 79900, available: false, option_backup: "black" },
-    ],
-  };
-  const queries: string[] = [];
-  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit) => {
-    const endpoint = new URL(input);
-    if (endpoint.host === "api.spidra.io" && init.method === "POST") {
-      assert.equal(JSON.parse(init.body as string).urls[0].deliveryZip, "560001");
-      return Response.json({ jobId: "550e8400-e29b-41d4-a716-446655440000" }, { status: 202 });
-    }
-    if (endpoint.host === "api.spidra.io") return Response.json({ status: "completed", result: { content: nativeEarbuds } });
-    if (endpoint.host === "api.fetch.tinyfish.ai") {
-      const urls = JSON.parse(init.body as string).urls;
-      if (urls[0] === store + ".js?country=IN&currency=INR") return Response.json({ results: [
-        { url: urls[0], text: JSON.stringify(storefront).replace(/_/g, "\\_") },
-      ] });
-      assert.deepEqual(urls, [earbudsUrl]);
-      return Response.json({ results: [{ url: earbudsUrl, title: "Amazon.in", text: "Amazon navigation ".repeat(15) }] });
-    }
-    if (endpoint.host === "www.boat-lifestyle.com") {
-      assert.equal(endpoint.pathname, "/products/boat-airdopes-plus-222.js");
-      return new Response(null, { status: 403 });
-    }
-    const query = endpoint.searchParams.get("query") ?? "";
-    queries.push(query);
-    if (query.includes("B0GXBG2MNF")) return Response.json({ results: [{ url: earbudsUrl, title: earbudsTitle }] });
-    if (query.startsWith("site:boat-lifestyle.com")) return Response.json({ results: [{ url: store, title: "boAt Airdopes Plus 222" }] });
-    if (query.startsWith("site:flipkart.com")) return Response.json({ results: [
-      { url: "https://www.flipkart.com/plus-223/p/itm123", title: "boAt Airdopes Plus 223" },
-      { url: "https://www.flipkart.com/plus-223-spatial-audio/p/itm456", title: "boAt Airdopes Plus 223, Spatial Audio" },
-    ] });
-    return Response.json({ results: [] });
-  });
-  const events: CompareEvent[] = [];
-  await compare(earbudsUrl, undefined, AbortSignal.timeout(6000), Date.now() + 6000, event => events.push(event), "560001");
-  assert.ok(queries.includes('site:boat-lifestyle.com "Airdopes Plus 222"'));
-  const sources = events.filter(event => event.type === "source");
-  assert.equal(sources[0]?.observation.evidence, "search_index");
-  assert.equal(sources.at(-1)?.observation.offer.price, 79900);
-  const offers = events.filter(event => event.type === "retailer").map(event => event.result);
-  const official = offers.filter(result => result.retailer.host === "boat-lifestyle.com");
-  assert.equal(official[0]?.status, "unverified");
-  assert.equal(official.at(-1)?.status, "out_of_stock");
-  assert.equal(official.at(-1)?.observation?.url, store + "?variant=124");
-  assert.equal(official.at(-1)?.observation?.offer.price, 79900);
-  const flipkart = offers.find(result => result.retailer.host === FLIPKART.host);
-  assert.equal(flipkart?.status, "not_listed");
-  assert.deepEqual(flipkart.similar, [{ title: "boAt Airdopes Plus 223", url: "https://www.flipkart.com/plus-223/p/itm123" }]);
-});
-
-test("a blocked Amazon listing can show its indexed title without claiming a price or a different ASIN", async t => {
-  const keys = ["TINYFISH_API_KEY", "FIRECRAWL_API_KEY", "DATABASE_URL"] as const;
-  const original = keys.map(key => process.env[key]);
-  t.after(() => keys.forEach((key, i) => {
-    if (original[i] === undefined) delete process.env[key];
-    else process.env[key] = original[i];
-  }));
-  process.env.TINYFISH_API_KEY = "test-key";
-  delete process.env.FIRECRAWL_API_KEY;
-  delete process.env.DATABASE_URL;
-  const url = "https://www.amazon.in/dp/B0GXBG2MNF?th=1";
+test("the boAt product page uses the exact storefront colour and SKU", async t => {
+  const url = "https://www.boat-lifestyle.com/products/boat-airdopes-plus-222";
+  const identity = parseSpidra(earbudsUrl, "560001", nativeEarbuds)!.identity;
   t.mock.method(globalThis, "fetch", async (input: string | URL) => {
-    const endpoint = new URL(input);
-    if (endpoint.host === "api.fetch.tinyfish.ai") {
-      return Response.json({ results: [{ url, title: "Amazon.in", text: "Amazon navigation ".repeat(15) }] });
-    }
-    const query = endpoint.searchParams.get("query");
-    if (!query?.includes("B0GXBG2MNF")) return Response.json({ results: [] });
-    if (query === 'site:amazon.in "B0GXBG2MNF"') return Response.json({ results: [
-      { url: "https://amazon.in/dp/B0GXBG2MNF", title: "Amazon.in" },
-    ] });
-    assert.equal(query, "B0GXBG2MNF Amazon India");
-    return Response.json({ results: [
-      { url: "https://amazon.in/dp/B0GXBG2MNX", title: "boAt Airdopes 223 : Amazon.in: Electronics" },
-      { url: "https://amazon.in/dp/B0GXBG2MNF", title: "Amazon.in" },
-      { url: "https://amazon.in/Airdopes/dp/B0GXBG2MNF",
-        title: "boAt Airdopes Plus 222 (Carbon Black) : Amazon.in: Electronics", snippet: "₹799, in stock" },
-    ] });
-  });
-  const events: CompareEvent[] = [];
-  await compare(url, undefined, AbortSignal.timeout(4000), Date.now() + 4000, event => events.push(event));
-  const source = events.find(event => event.type === "source")?.observation;
-  assert.equal(source?.identity.name, "boAt Airdopes Plus 222 (Carbon Black)");
-  assert.equal(source?.evidence, "search_index");
-  assert.equal(source?.offer.price, null);
-  assert.equal(source?.offer.stock, "unknown");
-  assert.ok(events.some(event => event.type === "retailer" && event.result.status === "not_listed" && !event.result.observation));
-});
-
-test("a home product can return an offer from a discovered retailer", async t => {
-  const keys = ["DATABASE_URL", "FIRECRAWL_API_KEY", "TINYFISH_API_KEY"];
-  const original = keys.map(key => process.env[key]);
-  for (const key of ["DATABASE_URL", "FIRECRAWL_API_KEY"]) delete process.env[key];
-  process.env.TINYFISH_API_KEY = "test-key";
-  t.after(() => keys.forEach((key, i) => {
-    if (original[i] === undefined) delete process.env[key];
-    else process.env[key] = original[i];
-  }));
-  const amazon = "https://www.amazon.in/dp/B075FBG2MF";
-  const store = "https://www.jiomart.com/p/homeandkitchen/aster-cooler-box/123";
-  const other = "https://www.aster-store.in/products/aster-cooler-box-acb-50";
-  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit) => {
-    const endpoint = new URL(input);
-    if (endpoint.host === "api.fetch.tinyfish.ai") {
-      const [url] = JSON.parse(init.body as string).urls;
-      const title = "Aster Cooler Box 50 L";
-      const text = `# ${title}
-₹2,000
-Delivering to Mumbai 400001
-In stock
-Free delivery tomorrow
-Brand: Aster
-Model Number: ACB-50
-Insulated portable cooler box, with a durable carry handle and large capacity for food or drinks.`;
-      return Response.json({ results: [{ url, title, text }] });
-    }
-    const query = endpoint.searchParams.get("query") ?? "";
-    return Response.json({ results: query.startsWith("site:flipkart") ? [] : [
-      { url: store, title: "Aster Cooler Box ACB-50 50 L" },
-      { url: other, title: "Aster Cooler Box ACB-50 50 L" },
-    ] });
-  });
-  const events: CompareEvent[] = [];
-  await compare(amazon, undefined, AbortSignal.timeout(4000), Date.now() + 4000, event => events.push(event));
-  const match = events.find(event => event.type === "retailer" && event.result.retailer.host === "jiomart.com");
-  const result = match?.type === "retailer" ? match.result : undefined;
-  assert.equal(result?.status, "in_stock");
-  assert.equal(result?.observation?.offer.price, 200000);
-  assert.equal(result?.extra, true);
-  assert.ok(events.some(event => event.type === "retailer" && event.result.observation?.url === other));
-});
-
-test("open discovery searches the whole web instead of dorking one store at a time", async t => {
-  const keys = ["TINYFISH_API_KEY", "FIRECRAWL_API_KEY", "SPIDRA_API_KEY", "DATABASE_URL"] as const;
-  const previous = keys.map(key => process.env[key]);
-  t.after(() => keys.forEach((key, index) => {
-    if (previous[index] === undefined) delete process.env[key];
-    else process.env[key] = previous[index];
-  }));
-  delete process.env.TINYFISH_API_KEY;
-  delete process.env.SPIDRA_API_KEY;
-  delete process.env.DATABASE_URL;
-  process.env.FIRECRAWL_API_KEY = "test-key";
-  const amazon = "https://www.amazon.in/dp/B0D2HFN2N1";
-  const bigbasket = "https://www.bigbasket.com/pd/40344198/bombay-shaving-company-power-play-nxt-beard-trimmer-90-min-runtime-type-c-charging-1-pc/";
-  const queries: string[] = [];
-  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit) => {
-    const endpoint = new URL(input);
-    if (endpoint.pathname === "/v2/scrape") {
-      return Response.json({ data: { markdown: "", metadata: { statusCode: 404, url: JSON.parse(init.body as string).url } } });
-    }
-    assert.equal(endpoint.hostname, "api.firecrawl.dev");
-    const body = JSON.parse(init.body as string);
-    queries.push(body.query);
-    if (body.query === 'site:amazon.in "B0D2HFN2N1"') return Response.json({ success: true, data: { web: [
-      { url: amazon, title: "Bombay Shaving Company Power Play NXT Trimmer for Men" },
-    ] } });
-    if (body.query.startsWith("site:")) return Response.json({ success: true, data: { web: [
-      { url: "https://www.bombayshavingcompany.com/collections/all-trimmers-bsc", title: "Trimmers" },
-    ] } });
-    if (body.query.includes("-site:")) return Response.json({ success: true, data: { web: [
-      { url: "https://www.google.com/goto?url=opaque", title: "Bombay Shaving Company Power Play NXT Beard Trimmer" },
-    ] } });
-    return Response.json({ success: true, data: { web: [
-      { url: bigbasket, title: "Bombay Shaving Company Power Play NXT Beard Trimmer, 1 pc" },
-    ] } });
-  });
-  const events: CompareEvent[] = [];
-  await compare(amazon, undefined, AbortSignal.timeout(5000), Date.now() + 5000, event => events.push(event));
-  assert.ok(queries.every(query => !query.includes("-site:")));
-  const global = queries.find(query => query.startsWith('"Power Play NXT"'));
-  assert.ok(global && !global.includes("site:"));
-  const found = events.find(event => event.type === "retailer" && event.result.retailer.host === "bigbasket.com");
-  assert.equal(found?.type, "retailer");
-  assert.equal(found.result.extra, true);
-  assert.equal(found.result.listing?.url, bigbasket);
-});
-
-test("open discovery recovers a missed BigBasket link and verifies the official variant after Spidra", async t => {
-  const keys = ["TINYFISH_API_KEY", "FIRECRAWL_API_KEY", "SPIDRA_API_KEY", "DATABASE_URL"] as const;
-  const previous = keys.map(key => process.env[key]);
-  t.after(() => keys.forEach((key, index) => {
-    if (previous[index] === undefined) delete process.env[key];
-    else process.env[key] = previous[index];
-  }));
-  for (const key of keys.slice(0, 3)) process.env[key] = "test-key";
-  delete process.env.DATABASE_URL;
-  const url = "https://www.amazon.in/dp/B0D2HFN2N1";
-  const title = "Bombay Shaving Company Power Play NXT Trimmer for Men";
-  const sku = "APPLIANCES_BEARD_TRIMMER_PWR_PLAYNXT_BL";
-  const store = "https://www.bombayshavingcompany.com/products/power-play-nxt-beard-trimmer-1";
-  const bigbasket = "https://www.bigbasket.com/pd/40344198/bombay-shaving-company-power-play-nxt-beard-trimmer-1-pc/";
-  const green = "https://www.vijaysales.com/p/230867/bombay-shaving-company-power-play-nxt-beard-trimmer-green";
-  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit) => {
-    const endpoint = new URL(input);
-    if (endpoint.host === "api.spidra.io" && init.method === "POST") {
-      return Response.json({ jobId: "550e8400-e29b-41d4-a716-446655440000" }, { status: 202 });
-    }
-    if (endpoint.host === "api.spidra.io") return Response.json({ status: "completed", result: { content: {
-      asin: "B0D2HFN2N1", marketplace: "amazon.in", url, title, modelNumber: sku, brand: "Bombay Shaving Company",
-      specifications: { Colour: "Blue" }, price: 608, currency: "INR",
-    } } });
-    if (endpoint.host === "api.fetch.tinyfish.ai") {
-      const [asked] = JSON.parse(init.body as string).urls;
-      return Response.json({ results: asked === url ? [{ url, title, text: "# " + title + "\n\nBrand: Bombay Shaving Company\n\nColour: Blue\n\n"
-        + "Cordless rechargeable trimmer with Type-C charging, comb attachments, and product details for personal grooming." }] : [] });
-    }
-    if (endpoint.host === "www.bombayshavingcompany.com") return Response.json({ title: "Power Play NXT Beard Trimmer",
-      options: [{ name: "Title", position: 1 }],
-      variants: [{ id: 123, options: ["Default Title"], sku, price: 59900, available: true }],
+    assert.equal(String(input), url + ".js?country=IN&currency=INR");
+    return Response.json({
+      title: "boAt Airdopes Plus 222 | Wireless Earbuds", options: [{ name: "Color", position: 1 }],
+      variants: [
+        { id: 123, options: ["Ivory White"], price: 99900, available: true },
+        { id: 124, options: ["Carbon Black"], price: 79900, available: false },
+      ],
     });
-    if (endpoint.pathname !== "/v2/search") return Response.json({ results: [] }, { status: 404 });
-    const { query } = JSON.parse(init.body as string);
-    const hits = query.startsWith("site:bigbasket.com") ? [bigbasket] : query === 'site:bombayshavingcompany.com "Power Play NXT"' ? [store]
-      : query.startsWith("site:") ? [] : [green, store];
-    return Response.json({ success: true, data: { web: hits.map(url => ({ url, title })) } });
   });
-  const events: CompareEvent[] = [];
-  await compare(url, undefined, AbortSignal.timeout(6000), Date.now() + 6000, event => events.push(event));
-  const results = events.filter(event => event.type === "retailer").map(event => event.result);
-  assert.equal(events.find(event => event.type === "source")?.observation.identity.model, "Power Play NXT");
-  assert.ok(!results.some(result => result.retailer.host === "vijaysales.com"));
-  assert.equal(results.find(result => result.retailer.host === "bigbasket.com")?.listing?.url, bigbasket);
-  const official = results.filter(result => result.retailer.host === "bombayshavingcompany.com").at(-1);
-  assert.equal(official?.observation?.url, store + "?variant=123");
-  assert.equal(official?.observation?.offer.price, 59900);
-  assert.equal(official?.observation?.offer.delivery, "unknown");
-});
-
-test("an exact Zepto model in the product URL survives a blocked retailer read", async t => {
-  const keys = ["TINYFISH_API_KEY", "FIRECRAWL_API_KEY", "SPIDRA_API_KEY", "DATABASE_URL"] as const;
-  const previous = keys.map(key => process.env[key]);
-  t.after(() => keys.forEach((key, index) => {
-    if (previous[index] === undefined) delete process.env[key];
-    else process.env[key] = previous[index];
-  }));
-  process.env.TINYFISH_API_KEY = "test-key";
-  for (const key of keys.slice(1)) delete process.env[key];
-  const amazon = "https://www.amazon.in/dp/B0GNRN5619";
-  const zepto = "https://www.zepto.com/pn/havells-beard-hair-trimmer-bt4001/pvid/db28f010-2f32-4347-a1f6-fe720e1879c7";
-  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit) => {
-    const endpoint = new URL(input);
-    if (endpoint.host === "api.fetch.tinyfish.ai") {
-      const [url] = JSON.parse(init.body as string).urls;
-      const title = "Havells BT4001 Beard & Hair Trimmer";
-      return Response.json({ results: url === amazon ? [{
-        url, title, text: "# " + title + "\n₹599\nBrand: Havells\nModel Number: BT4001\nColour: Black\n"
-          + "Product details for the trimmer, including the combs, guard sizes, power source, battery runtime and accessories.",
-      }] : [] });
-    }
-    assert.equal(endpoint.searchParams.get("location"), "IN");
-    const query = endpoint.searchParams.get("query") ?? "";
-    return Response.json({ results: query === 'site:zepto.com "BT4001"' ? [{
-      title: "Havells Beard & Hair Trimmer - Buy at ₹699 Online", url: zepto + "?srsltid=tracking",
-    }] : [] });
-  });
-  const events: CompareEvent[] = [];
-  await compare(amazon, undefined, AbortSignal.timeout(4500), Date.now() + 4500, event => events.push(event));
-  const found = events.find(event => event.type === "retailer" && event.result.retailer.host === "zepto.com");
-  assert.equal(found?.type, "retailer");
-  assert.equal(found.result.listing?.url, zepto);
-  assert.equal(found.result.status, "unverified");
-  assert.equal(found.result.listing?.price, undefined);
+  const observation = await shopifyRead(url, BOAT, identity, AbortSignal.timeout(2000));
+  assert.equal(observation?.url, url + "?variant=124");
+  assert.equal(observation?.offer.price, 79900);
+  assert.equal(observation?.offer.stock, "out_of_stock");
 });
 
 test("watch codes distinguish variants and a watch category label cannot turn accessories into matches", () => {
@@ -635,7 +297,6 @@ test("a Casio comparison finds the public model, keeps Amazon’s page price and
   const dial = "CASIO A158WA-1DF Digital Watch D011";
   const padded = "\n\nMade with a stainless steel band and adjustable clasp. It has a digital display, quartz movement, and a two year limited manufacturer warranty.";
   const queries: string[] = [];
-  const fetched: string[] = [];
   t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit) => {
     const endpoint = new URL(input);
     if (endpoint.host === "api.spidra.io" && init.method === "POST") {
@@ -646,7 +307,7 @@ test("a Casio comparison finds the public model, keeps Amazon’s page price and
       availability: "Currently unavailable", deliverTo: "Mumbai 400001",
     } } });
     if (endpoint.hostname === "www.myntra.com") return new Response(null, { status: 403 });
-    const body = endpoint.host === "api.search.tinyfish.ai" ? {} : JSON.parse(init.body as string);
+    const body = JSON.parse(init.body as string);
     if (endpoint.pathname === "/v2/scrape") {
       if (body.url === myntra) return Response.json({ data: { metadata: { url: myntra, title: "Casio Vintage A-158WA-1Q Watch D011" },
         markdown: "# Casio Vintage A-158WA-1Q Watch D011\n\n**Selling Price** Rs. 1895\n\nADD TO BAG" + padded } });
@@ -658,32 +319,28 @@ test("a Casio comparison finds the public model, keeps Amazon’s page price and
     }
     if (endpoint.host === "api.fetch.tinyfish.ai") {
       const [asked] = body.urls;
-      fetched.push(asked);
       if (asked === url) return Response.json({ results: [{ url, title: "Casio Vintage A-158WA-1Q Digital Watch",
         text: "Items you recently viewed\n₹299\n\n# " + title + "\n\n₹1,893.00\n\nM.R.P.: ₹1,895.00\n\nModel Number: 451252" + padded }] });
       return Response.json({ results: [] });
     }
-    if (endpoint.host === "api.search.tinyfish.ai") return Response.json({ results: [] });
     const { query, location } = body;
     assert.equal(location, "India");
     queries.push(query);
-    const web = query.startsWith("site:flipkart.com") ? [
-      { url: accessory, title: "Screen Guard for Casio A-158WA-1Q Digital Watch D011" }, { url: flipkart.replace("www.", ""), title: dial },
-    ] : query.startsWith("site:myntra.com") ? [{ url: myntra, title: "Buy Casio Vintage Series A 158WA 1Q Grey Digital Dial Metal D011 - Accessories for Men" }]
-      : [{ url: casio, title: "A158WA-1 | CASIO INDIA" }];
+    const web = [accessory, flipkart.replace("www.", ""), myntra, casio].map(url => ({ url }));
     return Response.json({ success: true, data: { web } });
   });
   const events: CompareEvent[] = [];
-  await compare(url, undefined, AbortSignal.timeout(6000), Date.now() + 6000, event => events.push(event));
+  await compare(url, AbortSignal.timeout(6000), event => events.push(event));
   const source = events.filter(e => e.type === "source").at(-1)?.observation;
   assert.equal(source?.identity.model, "A-158WA-1Q");
   assert.equal(source?.offer.stock, "out_of_stock");
   assert.equal(source?.offer.price, null);
   assert.equal(source?.offer.pagePrice, 189300);
-  assert.ok(queries.some(query => query.includes('"D011"') && !query.includes("site:")));
-  assert.ok(queries.every(query => !query.includes("451252")));
-  assert.ok(!fetched.includes(accessory));
+  assert.equal(queries.length, 1);
+  assert.match(queries[0], /A-158WA-1Q.*D011/);
+  assert.doesNotMatch(queries[0], /451252|site:/);
   const results = events.filter(e => e.type === "retailer").map(e => e.result);
+  assert.ok(!results.some(result => result.observation.url === accessory));
   assert.equal(results.filter(result => result.retailer.host === "flipkart.com").at(-1)?.observation?.offer.price, 119500);
   assert.equal(results.filter(result => result.retailer.host === "myntra.com").at(-1)?.observation?.offer.price, 189500);
   assert.equal(results.filter(result => result.retailer.host === "myntra.com").at(-1)?.observation?.offer.stock, "in_stock");

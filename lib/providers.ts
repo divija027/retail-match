@@ -2,9 +2,6 @@ import { z } from "zod";
 import { amazonShortUrl, amazonUrl, BLINKIT, BOAT, BOMBAY, CASIO, HAVELLS, listingKey, matchesHost, MYNTRA, normalized, productUrl, type Identity, type Observation, type Retailer } from "./domain.ts";
 import { parseIdentity, type ProductPage } from "./parse.ts";
 
-const searchHit = z.object({ url: z.string().max(2000), title: z.string().default(""), snippet: z.string().default("") });
-export type SearchHit = z.infer<typeof searchHit>;
-const searchData = z.object({ results: z.array(searchHit).max(50) });
 const tinyPage = z.object({
   results: z.array(z.object({ url: z.string(), final_url: z.string().optional(), title: z.string().nullable().optional(), text: z.string().max(600_000) })),
 });
@@ -40,62 +37,27 @@ async function data(response: Response): Promise<unknown> {
   return await response.json();
 }
 
-async function fireSearch(query: string, key: string, signal: AbortSignal, limit: number): Promise<SearchHit[]> {
+export async function search(query: string, signal: AbortSignal): Promise<string[]> {
+  const key = process.env.FIRECRAWL_API_KEY;
+  if (!key) throw new Error("Firecrawl credentials are unavailable");
+  const limit = 5;
   const response = await fetch("https://api.firecrawl.dev/v2/search", {
     method: "POST", headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
-    body: JSON.stringify({ query, location: "India", country: "IN", sources: ["web"], limit, timeout: 2300 }),
-    signal: within(signal, 2500),
+    body: JSON.stringify({ query, location: "India", country: "IN", sources: [{ type: "web" }], limit, timeout: 3800 }),
+    signal: within(signal, 4100),
   });
   const result = z.object({ success: z.literal(true),
-    data: z.object({ web: z.array(searchHit.extend({ description: z.string().optional() })).max(50).default([]) }),
+    data: z.object({ web: z.array(z.unknown()).max(50).default([]) }),
   }).parse(await data(response));
-  return result.data.web.filter(hit => {
-    const url = URL.parse(hit.url);
-    return url?.protocol === "https:" && !/(?:^|\.)google\.(?:com|co\.in)$/.test(url.hostname);
-  }).map(({ url, title, snippet, description }) => ({
-    url, title, snippet: description ?? snippet,
-  }));
-}
-
-export async function search(query: string, signal: AbortSignal, limit = 10): Promise<SearchHit[]> {
-  const firecrawl = process.env.FIRECRAWL_API_KEY;
-  let preferred: SearchHit[] | null = null;
-  if (firecrawl) {
-    preferred = await fireSearch(query, firecrawl, signal, limit).catch(() => null);
-    const exact = query.match(/"([^"]{3,120})"/)?.[1];
-    const token = exact && normalized(exact).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const model = token && new RegExp("(?:^|[^a-z0-9])" + token + "(?=$|[^a-z0-9])", "i");
-    if (preferred?.some(hit => !model || model.test(normalized(hit.title + " " + hit.url.replace(/[-_/]/g, " "))))) {
-      return preferred;
-    }
-  }
-  const token = process.env.TINYFISH_API_KEY;
-  if (token) {
-    const url = new URL("https://api.search.tinyfish.ai/");
-    url.search = new URLSearchParams({ query, location: "IN", language: "en" }).toString();
-    try {
-      const response = await fetch(url, { headers: { "X-API-Key": token }, signal });
-      return [...searchData.parse(await data(response)).results, ...(preferred ?? [])];
-    } catch (error) {
-      if (preferred) return preferred;
-      throw error;
-    }
-  }
-  const tavily = process.env.TAVILY_API_KEY;
-  if (!tavily) {
-    if (preferred) return preferred;
-    throw new Error("search provider unavailable");
-  }
-  const response = await fetch("https://api.tavily.com/search", {
-    method: "POST", headers: { Authorization: "Bearer " + tavily, "Content-Type": "application/json" },
-    body: JSON.stringify({ query, country: "India", search_depth: "basic", max_results: 10 }), signal,
+  return result.data.web.slice(0, limit).flatMap(hit => {
+    const parsed = z.object({ url: z.string().max(2000) }).safeParse(hit);
+    return parsed.success ? [parsed.data.url] : [];
   });
-  const payload = z.object({ results: z.array(z.object({ url: z.string(), title: z.string(), content: z.string() })) }).parse(await data(response));
-  return [...payload.results.map(hit => ({ ...hit, snippet: hit.content })), ...(preferred ?? [])];
 }
 
 function validReturnedUrl(original: string, returned: string, retailer?: Retailer) {
   if (retailer) {
+    if (!productUrl(original, retailer)) return false;
     const destination = productUrl(returned, retailer);
     if (!destination) return false;
     if (listingKey(destination) === listingKey(original)) return true;

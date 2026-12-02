@@ -5,7 +5,7 @@ export const AMAZON_READ_MS = 24_000;
 export const AMAZON_LINK_ERROR = "Paste exactly one Amazon India product link.";
 
 export type Category = "tv" | "phone" | "sneakers" | "apparel" | "watch";
-export type Status = "in_stock" | "out_of_stock" | "not_listed" | "not_deliverable" | "unverified";
+export type Status = "in_stock" | "out_of_stock" | "not_deliverable" | "unverified";
 
 export type Identity = {
   name: string;
@@ -34,7 +34,7 @@ export type Offer = {
   checkedAt: string;
 };
 
-export type Observation = { url: string; identity: Identity; offer: Offer; evidence?: "search_index" };
+export type Observation = { url: string; identity: Identity; offer: Offer };
 export type Retailer = { host: string; name: string; discovered?: true };
 
 export const FLIPKART = { host: "flipkart.com", name: "Flipkart" };
@@ -47,8 +47,8 @@ export const HAVELLS = { host: "havells.com", name: "Havells" };
 export const ZEPTO = { host: "zepto.com", name: "Zepto" };
 export const BLINKIT = { host: "blinkit.com", name: "Blinkit" };
 export const BIGBASKET = { host: "bigbasket.com", name: "BigBasket" };
-export const EXTRA_STORES: Retailer[] = [
-  CROMA, MYNTRA, CASIO,
+const STORES: Retailer[] = [
+  FLIPKART, CROMA, MYNTRA, CASIO,
   { host: "reliancedigital.in", name: "Reliance Digital" },
   { host: "vijaysales.com", name: "Vijay Sales" },
   { host: "jiomart.com", name: "JioMart" },
@@ -63,20 +63,15 @@ export const EXTRA_STORES: Retailer[] = [
   { host: "bookswagon.com", name: "Bookswagon" },
 ];
 
-export type ListingLink = { url: string; title: string; price?: number };
-
 export type Result = {
   retailer: Retailer;
   status: Status;
-  observation?: Observation;
-  listing?: ListingLink;
-  similar?: ListingLink[];
+  observation: Observation;
   reason?: string;
-  extra?: boolean;
 };
 export type CompareEvent =
-  | { type: "source"; observation: Observation; retailers: Retailer[]; resetRetailers?: boolean }
-  | { type: "retailer"; result: Result }
+  | { type: "source"; observation: Observation }
+  | { type: "retailer"; position: number; result: Result }
   | { type: "error"; message: string }
   | { type: "done" };
 
@@ -119,20 +114,20 @@ export function amazonShortUrl(input: string): string | null {
 export function retailerFromSearch(input: string): Retailer | null {
   const url = URL.parse(input);
   if (!url) return null;
-  const known = [FLIPKART, ...EXTRA_STORES].find(store => matchesHost(url, store.host));
-  if (known) return productUrl(input, known) ? known : null;
+  if (!matchesHost(url, url.hostname)) return null;
+  const known = STORES.find(store => matchesHost(url, store.host));
+  if (known) return known;
   const host = url.hostname.replace(/^www\./, "");
-  const publicHost = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:in|com|co|net|shop|store|org)$/.test(host);
-  if (!publicHost || /(?:^|\.)(?:amazon|google|youtube|facebook|instagram|reddit)\./.test(host)) return null;
-  const retailer: Retailer = { host, name: host, discovered: true };
-  return productUrl(input, retailer) ? retailer : null;
+  const publicHost = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}$/.test(host);
+  if (!publicHost || /\.(?:local|localhost|internal|test|invalid|example|onion|arpa)$/.test(host)
+    || /(?:^|\.)(?:amazon|amzn|google|youtube|facebook|instagram|reddit)\./.test(host)) return null;
+  return { host, name: host, discovered: true };
 }
 
 export function productUrl(input: string, retailer: Retailer): string | null {
   const url = URL.parse(input);
   if (!url || !matchesHost(url, retailer.host)) return null;
   const path = url.pathname;
-  if (retailer.discovered && !/^\/(?:products?|p|pd)\/[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*){0,2}\/?$/i.test(path)) return null;
   const pid = url.searchParams.get("pid");
   if (retailer.host === FLIPKART.host && (!/\/p\/itm[a-z0-9]+\/?$/i.test(path) || (/\/p\/itme\/?$/i.test(path) && !pid))) return null;
   if (retailer.host === CROMA.host && !/\/p\/\d+\/?$/i.test(path)) return null;
@@ -256,10 +251,4 @@ export function resultFor(retailer: Retailer, observation: Observation, source: 
     reason: sizeKnown ? "Exact match found. Purchase availability for this PIN is unverified."
       : "Exact match found. Availability for the Amazon-selected size is unverified.",
   };
-}
-
-export function retailersFor(category: Category | null) {
-  if (category === "phone" || category === "tv") return [FLIPKART, CROMA];
-  if (category === "sneakers" || category === "apparel" || category === "watch") return [FLIPKART, MYNTRA];
-  return [FLIPKART];
 }

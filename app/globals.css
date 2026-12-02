@@ -47,10 +47,6 @@ input { flex: 1; min-width: 0; border: 1px solid #b7c4b7; border-radius: 10px; b
 .retailer-head { margin-bottom: 13px; }
 .retailer-head h3 { margin: 0; font-size: 1.02rem; }
 .card-footer { margin-top: 17px; }
-.similar { margin-top: 15px; }
-.similar h4 { margin: 0; font-size: .9rem; }
-.similar ul { margin: 7px 0 0; padding-left: 18px; font-size: .88rem; }
-.similar li + li { margin-top: 7px; }
 .status { border-radius: 25px; background: #edf0e9; padding: 4px 9px; color: #43564a; font-size: .76rem; font-weight: 680; }
 .status.in_stock { background: #d9eddf; color: #175139; }
 .status.out_of_stock, .status.not_deliverable { background: #f5e2db; color: #793326; }
