@@ -522,6 +522,57 @@ test("open discovery searches the whole web instead of dorking one store at a ti
   assert.equal(found.result.listing?.url, bigbasket);
 });
 
+test("open discovery recovers a missed BigBasket link and verifies the official variant after Spidra", async t => {
+  const keys = ["TINYFISH_API_KEY", "FIRECRAWL_API_KEY", "SPIDRA_API_KEY", "DATABASE_URL"] as const;
+  const previous = keys.map(key => process.env[key]);
+  t.after(() => keys.forEach((key, index) => {
+    if (previous[index] === undefined) delete process.env[key];
+    else process.env[key] = previous[index];
+  }));
+  for (const key of keys.slice(0, 3)) process.env[key] = "test-key";
+  delete process.env.DATABASE_URL;
+  const url = "https://www.amazon.in/dp/B0D2HFN2N1";
+  const title = "Bombay Shaving Company Power Play NXT Trimmer for Men";
+  const sku = "APPLIANCES_BEARD_TRIMMER_PWR_PLAYNXT_BL";
+  const store = "https://www.bombayshavingcompany.com/products/power-play-nxt-beard-trimmer-1";
+  const bigbasket = "https://www.bigbasket.com/pd/40344198/bombay-shaving-company-power-play-nxt-beard-trimmer-1-pc/";
+  const green = "https://www.vijaysales.com/p/230867/bombay-shaving-company-power-play-nxt-beard-trimmer-green";
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit) => {
+    const endpoint = new URL(input);
+    if (endpoint.host === "api.spidra.io" && init.method === "POST") {
+      return Response.json({ jobId: "550e8400-e29b-41d4-a716-446655440000" }, { status: 202 });
+    }
+    if (endpoint.host === "api.spidra.io") return Response.json({ status: "completed", result: { content: {
+      asin: "B0D2HFN2N1", marketplace: "amazon.in", url, title, modelNumber: sku, brand: "Bombay Shaving Company",
+      specifications: { Colour: "Blue" }, price: 608, currency: "INR",
+    } } });
+    if (endpoint.host === "api.fetch.tinyfish.ai") {
+      const [asked] = JSON.parse(init.body as string).urls;
+      return Response.json({ results: asked === url ? [{ url, title, text: "# " + title + "\n\nBrand: Bombay Shaving Company\n\nColour: Blue\n\n"
+        + "Cordless rechargeable trimmer with Type-C charging, comb attachments, and product details for personal grooming." }] : [] });
+    }
+    if (endpoint.host === "www.bombayshavingcompany.com") return Response.json({ title: "Power Play NXT Beard Trimmer",
+      options: [{ name: "Title", position: 1 }],
+      variants: [{ id: 123, options: ["Default Title"], sku, price: 59900, available: true }],
+    });
+    if (endpoint.pathname !== "/v2/search") return Response.json({ results: [] }, { status: 404 });
+    const { query } = JSON.parse(init.body as string);
+    const hits = query.startsWith("site:bigbasket.com") ? [bigbasket] : query.startsWith("site:bombayshavingcompany.com") ? [store]
+      : query.startsWith("site:") ? [] : [green, store];
+    return Response.json({ success: true, data: { web: hits.map(url => ({ url, title })) } });
+  });
+  const events: CompareEvent[] = [];
+  await compare(url, undefined, AbortSignal.timeout(6000), Date.now() + 6000, event => events.push(event));
+  const results = events.filter(event => event.type === "retailer").map(event => event.result);
+  assert.equal(events.find(event => event.type === "source")?.observation.identity.model, "Power Play NXT");
+  assert.ok(!results.some(result => result.retailer.host === "vijaysales.com"));
+  assert.equal(results.find(result => result.retailer.host === "bigbasket.com")?.listing?.url, bigbasket);
+  const official = results.filter(result => result.retailer.host === "bombayshavingcompany.com").at(-1);
+  assert.equal(official?.observation?.url, store + "?variant=123");
+  assert.equal(official?.observation?.offer.price, 59900);
+  assert.equal(official?.observation?.offer.delivery, "unknown");
+});
+
 test("an exact Zepto model in the product URL survives a blocked retailer read", async t => {
   const keys = ["TINYFISH_API_KEY", "FIRECRAWL_API_KEY", "SPIDRA_API_KEY", "DATABASE_URL"] as const;
   const previous = keys.map(key => process.env[key]);

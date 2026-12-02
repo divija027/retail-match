@@ -114,7 +114,11 @@ function exactSnippet(hit: SearchHit, model: string | null) {
 }
 
 function conflictingTitle(hit: SearchHit, source: Identity) {
-  if (source.modelName) return compareIdentity(source, parseIdentity(hit.title, [])) === "mismatch";
+  if (source.modelName) {
+    const candidate = parseIdentity(hit.title, []);
+    candidate.colour ??= URL.parse(hit.url)?.pathname.match(/-(black|blue|green|red|gr[ae]y|white)(?=\/|$)/i)?.[1] ?? null;
+    return (!source.colour && !!candidate.colour) || compareIdentity(source, candidate) === "mismatch";
+  }
   if (!source.model || !["boat", "havells"].includes(normalized(source.brand ?? ""))) return false;
   const model = modelFromTitle(hit.title, null);
   return !!model && normalized(model) !== normalized(source.model);
@@ -246,6 +250,10 @@ async function extras(source: Identity, primary: Retailer[], cached: Cache, sign
     for (const retailer of [ZEPTO, BLINKIT]) branches.push(search("site:" + retailer.host + " " + exact, scope));
   }
   const hits = (await Promise.allSettled(branches)).flatMap(branch => branch.status === "fulfilled" ? branch.value : []);
+  if (brandStore === BOMBAY && timeLeft(end) > 2300 && !hits.some(hit =>
+    productUrl(hit.url, BIGBASKET) && modelListing(hit, source, BIGBASKET))) {
+    hits.push(...await search("site:" + BIGBASKET.host + " " + exact + " " + brand, within(signal, 2000)).catch(() => []));
+  }
   const code = matchCode(source);
   const groups = new Map<string, { retailer: Retailer; candidates: SearchHit[] }>();
   const seen = new Set<string>();
@@ -383,7 +391,16 @@ export async function compare(url: string, only: string | undefined, signal: Abo
   if (canReuse) {
     approved = verified;
     for (const result of buffered) publish(result, verified);
+    const needsBrandRefresh = !only && verified.identity.modelName && source.identity.model === verified.identity.modelName
+      && verified.identity.model && verified.identity.model !== verified.identity.modelName
+      && normalized(verified.identity.brand ?? "") === normalized(BOMBAY.name);
+    const deadline = Math.min(end, Date.now() + DEADLINE_MS);
+    const official = needsBrandRefresh && timeLeft(deadline) > 900
+      ? lookup(BOMBAY, verified.identity, cached, within(signal, timeLeft(deadline)), deadline, pin).catch(() => null)
+      : null;
     await task;
+    const refreshed = await official;
+    if (refreshed?.observation) publish({ ...refreshed, extra: true }, verified);
   } else {
     await checkRetailers(verified, only, cached, signal, end, pin, result => publish(result, verified));
   }
