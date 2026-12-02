@@ -14,7 +14,7 @@ async function readPage(url: string, pin: string, signal: AbortSignal, retailer?
   const watch = source?.category === "watch" && (retailer === MYNTRA || retailer === FLIPKART);
   const fireFirst = !!process.env.FIRECRAWL_API_KEY && (retailer === CASIO || watch || !process.env.TINYFISH_API_KEY);
   const second = fireFirst ? tinyRead : fireRead;
-  const read = within(signal, 4800);
+  const read = within(signal, retailer === FLIPKART && fireFirst ? 7500 : 4800);
   const page = await (fireFirst ? fireRead(url, read, retailer, watch ? 120_000 : undefined)
     : tinyRead(url, read, retailer)).catch(() => null);
   const observed = page && parseProduct(page, source?.size, pin);
