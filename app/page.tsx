@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState, type FormEvent } from "react";
-import { AMAZON_LINK_ERROR, amazonUrl, PIN, type CompareEvent, type Observation, type Offer, type Result, type Retailer } from "../lib/domain.ts";
+import { AMAZON_LINK_ERROR, amazonShortUrl, amazonUrl, PIN, type CompareEvent, type Observation, type Offer, type Result, type Retailer } from "../lib/domain.ts";
 
 const money = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 });
 const timestamp = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" });
@@ -106,6 +106,7 @@ export default function Home() {
           if (!line) continue;
           const event: CompareEvent = JSON.parse(line);
           if (event.type === "source") {
+            lastUrl.current = event.observation.url;
             setSource(event.observation);
             setRetailers(event.retailers);
           }
@@ -127,7 +128,7 @@ export default function Home() {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const url = amazonUrl(input);
+    const url = amazonUrl(input) ?? amazonShortUrl(input);
     if (!url) {
       setError(AMAZON_LINK_ERROR);
       return;
@@ -147,7 +148,7 @@ export default function Home() {
       </header>
       <section className="intro">
         <h1>Find the same product.</h1>
-        <p>Compare phones, TVs, sneakers, T-shirts, polos, and jerseys from Amazon India.</p>
+        <p>Compare products from Amazon India with other Indian stores.</p>
         <form onSubmit={submit}>
           <label htmlFor="product-url">Amazon India product link</label>
           <div className="url-row">
@@ -166,6 +167,7 @@ export default function Home() {
               <p className="store-label">Amazon India</p>
               <h2 id="source-name">{source.identity.name}</h2>
               {facts.length > 0 && <p className="facts">{facts.join(" · ")}</p>}
+              {source.evidence === "search_index" && <p className="detail">Product found in search. Live Amazon price and stock couldn’t be verified.</p>}
               <a href={source.url} target="_blank" rel="noreferrer">Open Amazon listing <span aria-hidden="true">↗</span></a>
             </div>
             <Price observation={source} />

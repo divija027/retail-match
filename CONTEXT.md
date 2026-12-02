@@ -1,8 +1,9 @@
 # Retail Match
 
 - **Source product** is the exact Amazon India variant the shopper links to.
+- **Indexed source** is a search result targeting the source ASIN. It can identify the listing when the live page is unavailable. Price, stock and matching remain unverified.
 - **Candidate** is a retailer page that might sell the source product.
-- **Exact match** is a candidate with the same brand, full manufacturer model or style code, and the required category attributes.
+- **Exact match** is a candidate with the same brand, full manufacturer model or style code, and the required category or variant attributes. For general products, a barcode or ISBN can establish identity when variant evidence agrees.
 - **Offer** records an observed price and fees for the exact listing and variant.
 - **Stock** describes whether the checked item or size can be purchased.
 - **Delivery eligibility** describes whether the retailer can deliver that item to Mumbai `400001`.

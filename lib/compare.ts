@@ -1,10 +1,10 @@
 import { cache, type Cache } from "./cache.ts";
 import {
-  compareIdentity, EXTRA_STORES, listingKey, normalized, productUrl, resultFor, retailersFor,
+  amazonUrl, compareIdentity, EXTRA_STORES, listingKey, normalized, productUrl, resultFor, retailersFor,
   type CompareEvent, type Identity, type Observation, type Result, type Retailer,
 } from "./domain.ts";
 import { enrich, rank } from "./models.ts";
-import { modelFromTitle, parseProduct, type ProductPage } from "./parse.ts";
+import { indexedAmazonProduct, parseProduct, type ProductPage } from "./parse.ts";
 import { fireRead, search, tinyRead, within, type SearchHit } from "./providers.ts";
 
 const timeLeft = (end: number) => end - Date.now();
@@ -14,17 +14,22 @@ function isComplete(identity: Identity) {
   return compareIdentity(identity, identity) === "match";
 }
 
+function matchCode(source: Identity) {
+  return source.productCode?.replace(/^0+(?=\d{8,}$)/, "") ?? source.model;
+}
+
 function searchTerms(source: Identity) {
-  const code = source.model?.replace(/["\r\n]/g, "") ?? "";
+  const code = matchCode(source)?.replace(/["\r\n]/g, "") ?? "";
   const title = source.name.replace(/^buy\s+/i, "").split(/[|:]/)[0].slice(0, 110);
   const variant = [source.screen ? source.screen + " inch" : null,
     source.ram ? source.ram + "GB RAM" : null, source.storage ? source.storage + "GB" : null,
     source.colour].filter(Boolean).join(" ");
-  return { exact: code ? '"' + code + '"' : title, alternate: [title, code, variant].filter(Boolean).join(" ").slice(0, 220) };
+  const exact = code ? '"' + code + '"' : title;
+  return { exact, alternate: [title, code, variant].filter(Boolean).join(" ").slice(0, 220) };
 }
 
 async function observe(url: string, cached: Cache, signal: AbortSignal, end: number, retailer?: Retailer, size?: string | null) {
-  const key = "offer:v1:" + listingKey(url) + ":400001:" + (size ?? "");
+  const key = "offer:v2:" + listingKey(url) + ":400001:" + (size ?? "");
   const stored = await cached.get<Observation>(key);
   if (stored) return stored;
   let page: ProductPage | null = await tinyRead(url, within(signal, 4100), retailer).catch(() => null);
@@ -44,10 +49,22 @@ async function observe(url: string, cached: Cache, signal: AbortSignal, end: num
   if (isComplete(observation.identity)) {
     await Promise.all([
       cached.set(key, observation, 120),
-      !retailer ? cached.set("identity:" + listingKey(url), observation.identity, 86_400) : Promise.resolve(),
+      !retailer ? cached.set("identity:v2:" + listingKey(url), observation.identity, 86_400) : Promise.resolve(),
     ]);
   }
   return observation;
+}
+
+async function amazonIndex(url: string, signal: AbortSignal) {
+  const direct = url.split("?")[0];
+  const asin = direct.split("/").at(-1);
+  const hits = await search('site:amazon.in "' + asin + '"', within(signal, 2300));
+  for (const hit of hits) {
+    if (amazonUrl(hit.url)?.split("?")[0] !== direct) continue;
+    const product = indexedAmazonProduct(url, hit.title);
+    if (product) return product;
+  }
+  return null;
 }
 
 function collection(hits: SearchHit[], retailer: Retailer, seen: Set<string>): SearchHit[] {
@@ -93,6 +110,7 @@ async function checkBatch(hits: SearchHit[], retailer: Retailer, source: Identit
 async function lookup(retailer: Retailer, source: Identity, cached: Cache, signal: AbortSignal, end: number): Promise<Result> {
   const unresolved = { retailer, status: "unverified", reason: "Couldn’t confirm the listing or purchase details within this check." } satisfies Result;
   const { exact, alternate } = searchTerms(source);
+  const code = matchCode(source);
   const searchSignal = within(signal, 3600);
   const seen = new Set<string>();
   const branches = [exact, alternate].map(query =>
@@ -101,11 +119,11 @@ async function lookup(retailer: Retailer, source: Identity, cached: Cache, signa
   const exactHits = a.status === "fulfilled" ? a.value : [];
   const alternateHits = b.status === "fulfilled" ? b.value : [];
   const all = collection([...exactHits.slice(0, 5), ...alternateHits.slice(0, 5)], retailer, seen);
-  const hits = all.sort((left, right) => Number(exactSnippet(right, source.model)) - Number(exactSnippet(left, source.model)));
+  const hits = all.sort((left, right) => Number(exactSnippet(right, code)) - Number(exactSnippet(left, code)));
   const lead = hits[0];
   if (!lead && (a.status === "rejected" || b.status === "rejected")) return unresolved;
   let candidates = hits;
-  const explicit = lead && exactSnippet(lead, source.model);
+  const explicit = lead && exactSnippet(lead, code);
   const rankingBudget = timeLeft(end) - 3700;
   if (!explicit && rankingBudget >= 900) candidates = await rank(source, hits, cached, within(signal, rankingBudget));
   const first = await checkBatch(candidates.slice(0, explicit ? 1 : 2), retailer, source, cached, signal, end);
@@ -120,10 +138,12 @@ async function lookup(retailer: Retailer, source: Identity, cached: Cache, signa
   return { retailer, status: "not_listed", reason: "No exact product found in the completed retailer searches." };
 }
 
-async function extras(source: Identity, cached: Cache, signal: AbortSignal, end: number, emit: Emit) {
+async function extras(source: Identity, primary: Retailer[], cached: Cache, signal: AbortSignal, end: number, emit: Emit) {
   const { exact } = searchTerms(source);
-  const hits = await search(exact + " buy -site:amazon.in -site:flipkart.com -site:croma.com", within(signal, 3000), true);
-  const stores = new Set<string>();
+  const stores = new Set(primary.map(store => store.host));
+  const brand = source.category ? "" : source.brand ?? "";
+  const excluded = Array.from(stores, host => "-site:" + host).join(" ");
+  const hits = await search([exact, brand, "buy -site:amazon.in", excluded].filter(Boolean).join(" "), within(signal, 3000), true);
   const chosen: { hit: SearchHit; retailer: Retailer }[] = [];
   for (const hit of hits) {
     const retailer = EXTRA_STORES.find(store => productUrl(hit.url, store));
@@ -144,26 +164,21 @@ async function extras(source: Identity, cached: Cache, signal: AbortSignal, end:
 
 export async function compare(url: string, only: string | undefined, signal: AbortSignal, end: number, emit: Emit) {
   const cached = cache(signal);
-  const source = await observe(url, cached, signal, end);
+  const source = await observe(url, cached, signal, end)
+    ?? (timeLeft(end) > 700 ? await amazonIndex(url, signal).catch(() => null) : null);
   if (!source) {
     emit({ type: "error", message: "Amazon returned a page without product details. Try the link again." });
     return;
   }
-  const knownIdentity = isComplete(source.identity) ? undefined
-    : await cached.get<Identity>("identity:" + listingKey(url));
+  const knownIdentity = source.evidence || isComplete(source.identity) ? undefined
+    : await cached.get<Identity>("identity:v2:" + listingKey(url));
   if (knownIdentity && compareIdentity(knownIdentity, source.identity) !== "mismatch") source.identity = knownIdentity;
-  const category = source.identity.category;
-  if (!category) {
-    emit({ type: "error", message: "Couldn’t identify a supported product. Compare phones, TVs, sneakers, T-shirts, polos, or jerseys." });
-    return;
-  }
-  if (!source.identity.model) source.identity.model = modelFromTitle(source.identity.name, category);
-  const retailers = retailersFor(category);
+  const retailers = retailersFor(source.identity.category);
   emit({ type: "source", observation: source, retailers });
-  if (!isComplete(source.identity)) {
+  if (source.evidence || !isComplete(source.identity)) {
     for (const retailer of retailers.filter(store => !only || store.host === only)) {
       emit({ type: "retailer", result: { retailer, status: "unverified",
-        reason: "The Amazon page didn’t expose all of the fields needed to verify an exact match." } });
+        reason: "The Amazon listing didn’t provide enough detail to verify the same product here." } });
     }
     return;
   }
@@ -173,6 +188,6 @@ export async function compare(url: string, only: string | undefined, signal: Abo
     }));
     emit({ type: "retailer", result });
   });
-  if (!only && category === "tv") tasks.push(extras(source.identity, cached, signal, end, emit).catch(() => {}));
+  if (!only) tasks.push(extras(source.identity, retailers, cached, signal, end, emit).catch(() => {}));
   await Promise.allSettled(tasks);
 }

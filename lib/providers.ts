@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { amazonUrl, listingKey, matchesHost, productUrl, type Retailer } from "./domain.ts";
+import { amazonShortUrl, amazonUrl, listingKey, matchesHost, productUrl, type Retailer } from "./domain.ts";
 import type { ProductPage } from "./parse.ts";
 
 const searchHit = z.object({ url: z.string().max(2000), title: z.string().default(""), snippet: z.string().default("") });
@@ -17,6 +17,22 @@ const firePage = z.object({
 
 export function within(signal: AbortSignal, ms: number) {
   return AbortSignal.any([signal, AbortSignal.timeout(ms)]);
+}
+
+export async function resolveAmazonLink(input: string, signal: AbortSignal) {
+  let short = amazonShortUrl(input);
+  for (let hop = 0; short && hop < 3; hop++) {
+    const response = await fetch(short, { redirect: "manual", signal });
+    void response.body?.cancel().catch(() => {});
+    const location = response.headers.get("location");
+    if (response.status < 300 || response.status > 399 || !location) return null;
+    const destination = URL.parse(location, short)?.href;
+    if (!destination) return null;
+    const product = amazonUrl(destination);
+    if (product) return product;
+    short = amazonShortUrl(destination);
+  }
+  return null;
 }
 
 async function data(response: Response): Promise<unknown> {

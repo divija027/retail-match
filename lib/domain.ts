@@ -1,6 +1,6 @@
 export const PIN = "400001";
 export const DEADLINE_MS = 12_000;
-export const AMAZON_LINK_ERROR = "Paste exactly one full Amazon India product link.";
+export const AMAZON_LINK_ERROR = "Paste exactly one Amazon India product link.";
 
 export type Category = "tv" | "phone" | "sneakers" | "apparel";
 export type Status = "in_stock" | "out_of_stock" | "not_listed" | "not_deliverable" | "unverified";
@@ -15,6 +15,8 @@ export type Identity = {
   storage: number | null;
   colour: string | null;
   size: string | null;
+  productCode?: string;
+  variants?: Record<string, string>;
 };
 
 export type Offer = {
@@ -26,18 +28,25 @@ export type Offer = {
   checkedAt: string;
 };
 
-export type Observation = { url: string; identity: Identity; offer: Offer };
+export type Observation = { url: string; identity: Identity; offer: Offer; evidence?: "search_index" };
 export type Retailer = { host: string; name: string };
 
 export const FLIPKART = { host: "flipkart.com", name: "Flipkart" };
 export const CROMA = { host: "croma.com", name: "Croma" };
 export const MYNTRA = { host: "myntra.com", name: "Myntra" };
 export const EXTRA_STORES: Retailer[] = [
+  CROMA, MYNTRA,
   { host: "reliancedigital.in", name: "Reliance Digital" },
   { host: "vijaysales.com", name: "Vijay Sales" },
   { host: "jiomart.com", name: "JioMart" },
   { host: "samsung.com", name: "Samsung" },
   { host: "sathya.store", name: "Sathya" },
+  { host: "boat-lifestyle.com", name: "boAt" },
+  { host: "ajio.com", name: "AJIO" },
+  { host: "nykaa.com", name: "Nykaa" },
+  { host: "bigbasket.com", name: "BigBasket" },
+  { host: "firstcry.com", name: "FirstCry" },
+  { host: "bookswagon.com", name: "Bookswagon" },
 ];
 
 export type Result = {
@@ -58,17 +67,16 @@ export function matchesHost(url: URL, host: string) {
     && (url.hostname === host || url.hostname.endsWith("." + host));
 }
 
-export function amazonUrl(input: string): string | null {
+function singleUrl(input: string) {
   const raw = input.trim();
   if (!/^https:\/\//i.test(raw) || /[\s\p{Cc}<>"\\]/u.test(raw) || /https?:\/\//i.test(raw.slice(8))) return null;
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return null;
-  }
-  if (!matchesHost(url, "amazon.in")) return null;
-  const asin = url.pathname.match(/\/(?:dp|gp\/product)\/([a-z0-9]{10})(?=\/|$)/i)?.[1];
+  return URL.parse(raw);
+}
+
+export function amazonUrl(input: string): string | null {
+  const url = singleUrl(input);
+  if (!url || !matchesHost(url, "amazon.in")) return null;
+  const asin = url.pathname.match(/\/(?:dp|gp\/(?:product|aw\/d)|exec\/obidos\/asin)\/([a-z0-9]{10})(?=\/|$)/i)?.[1];
   if (!asin) return null;
   const canonical = new URL("https://www.amazon.in/dp/" + asin.toUpperCase());
   for (const key of ["th", "psc"]) {
@@ -76,6 +84,14 @@ export function amazonUrl(input: string): string | null {
     if (value && /^[a-z0-9]{1,25}$/i.test(value)) canonical.searchParams.set(key, value);
   }
   return canonical.toString();
+}
+
+export function amazonShortUrl(input: string): string | null {
+  const url = singleUrl(input);
+  const host = url?.hostname;
+  if (!url || !host || !["amzn.in", "amzn.to"].includes(host) || !matchesHost(url, host)) return null;
+  if (!/^\/(?:d\/)?[a-z0-9]{4,20}\/?$/i.test(url.pathname)) return null;
+  return url.origin + url.pathname;
 }
 
 export function productUrl(input: string, retailer: Retailer): string | null {
@@ -87,6 +103,12 @@ export function productUrl(input: string, retailer: Retailer): string | null {
   if (retailer.host === CROMA.host && !/\/p\/\d+\/?$/i.test(path)) return null;
   if (retailer.host === MYNTRA.host && !/\/\d+\/buy\/?$/i.test(path)) return null;
   if (retailer.host === "samsung.com" && !path.startsWith("/in/")) return null;
+  if (retailer.host === "boat-lifestyle.com" && !/^\/products\/[a-z0-9-]+\/?$/i.test(path)) return null;
+  if (retailer.host === "ajio.com" && !/\/p\/\d[\w-]*\/?$/i.test(path)) return null;
+  if (retailer.host === "nykaa.com" && !/\/p\/\d+\/?$/i.test(path)) return null;
+  if (retailer.host === "bigbasket.com" && !/^\/pd\/\d+\/[a-z0-9-]+\/?$/i.test(path)) return null;
+  if (retailer.host === "firstcry.com" && !/\/\d+\/product-detail\/?$/i.test(path)) return null;
+  if (retailer.host === "bookswagon.com" && !/^\/book\/[a-z0-9-]+\/\d{13}\/?$/i.test(path)) return null;
   if (path === "/" || /\/(?:search|reviews|editorial|blog)\b/i.test(path)) return null;
   url.hash = "";
   for (const key of Array.from(url.searchParams.keys())) {
@@ -106,8 +128,30 @@ export function normalized(value: string) {
   return value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
 }
 
+function colourName(value: string) {
+  return normalized(value).replace(/\bgrey\b/g, "gray");
+}
+
+function compareGeneral(source: Identity, target: Identity) {
+  if (source.brand && target.brand && normalized(source.brand) !== normalized(target.brand)) return "mismatch";
+  const sameCode = !!source.productCode && source.productCode === target.productCode;
+  if (source.productCode && target.productCode && !sameCode) return "mismatch";
+  if (source.model && target.model && normalized(source.model) !== normalized(target.model)) return "mismatch";
+  if (source.colour && target.colour && colourName(source.colour) !== colourName(target.colour)) return "mismatch";
+  let missingVariant = !!source.colour !== !!target.colour;
+  const left = source.variants ?? {};
+  const right = target.variants ?? {};
+  for (const key of Object.keys({ ...left, ...right })) {
+    if (!left[key] || !right[key]) missingVariant = true;
+    else if (left[key] !== right[key]) return "mismatch";
+  }
+  if (sameCode) return "match";
+  if (missingVariant || target.category) return "unknown";
+  return source.brand && source.model && target.brand && target.model ? "match" : "unknown";
+}
+
 export function compareIdentity(source: Identity, target: Identity): "match" | "mismatch" | "unknown" {
-  if (!source.category) return "unknown";
+  if (!source.category) return compareGeneral(source, target);
   const keys: (keyof Identity)[] = ["brand", "model", "category"];
   if (source.category === "tv") keys.push("screen");
   if (source.category === "phone") keys.push("ram", "storage");
@@ -119,10 +163,7 @@ export function compareIdentity(source: Identity, target: Identity): "match" | "
     if (left === null || right === null) {
       missing = true;
     } else if (typeof left === "string" && typeof right === "string") {
-      const canonical = (value: string) => {
-        const text = normalized(value);
-        return key === "colour" ? text.replace(/\bgrey\b/g, "gray") : text;
-      };
+      const canonical = key === "colour" ? colourName : normalized;
       if (canonical(left) !== canonical(right)) return "mismatch";
     } else if (left !== right) {
       return "mismatch";
@@ -147,5 +188,7 @@ export function resultFor(retailer: Retailer, observation: Observation, source: 
 }
 
 export function retailersFor(category: Category | null) {
-  return category === "phone" || category === "tv" ? [FLIPKART, CROMA] : [FLIPKART, MYNTRA];
+  if (category === "phone" || category === "tv") return [FLIPKART, CROMA];
+  if (category === "sneakers" || category === "apparel") return [FLIPKART, MYNTRA];
+  return [FLIPKART];
 }

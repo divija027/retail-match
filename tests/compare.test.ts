@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { amazonUrl, compareIdentity, FLIPKART, productUrl, resultFor, type Identity } from "../lib/domain.ts";
+import { amazonShortUrl, amazonUrl, compareIdentity, FLIPKART, productUrl, resultFor, type CompareEvent, type Identity } from "../lib/domain.ts";
 import { applyModelEvidence, rank } from "../lib/models.ts";
-import { parseProduct } from "../lib/parse.ts";
+import { categoryOf, parseProduct } from "../lib/parse.ts";
+import { compare } from "../lib/compare.ts";
+import { resolveAmazonLink } from "../lib/providers.ts";
 
 const tv: Identity = {
   name: "Samsung 43 inch Smart TV", category: "tv", brand: "Samsung", model: "UA43F5650FUXXL",
@@ -13,8 +15,27 @@ test("Amazon URLs are validated without losing the variant", () => {
   assert.equal(amazonUrl("https://www.amazon.in/Test/dp/B0HBC8Q28H/ref=x?th=1&tag=tracking"), "https://www.amazon.in/dp/B0HBC8Q28H?th=1");
   assert.equal(amazonUrl("https://amazon.in.example.com/dp/B0HBC8Q28H"), null);
   assert.equal(amazonUrl("https://user:pass@amazon.in/dp/B0HBC8Q28H"), null);
+  assert.equal(amazonUrl("https://www.amazon.in/gp/aw/d/B0HBC8Q28H"), "https://www.amazon.in/dp/B0HBC8Q28H");
   assert.equal(productUrl("https://www.flipkart.com/product/p/itme?pid=TVSHPKR7EZXKSY3J", FLIPKART)?.includes("pid="), true);
   assert.equal(productUrl("https://www.flipkart.com/search?q=sony", FLIPKART), null);
+});
+
+test("share links follow only an Amazon shortener chain that ends at an India product", async t => {
+  const link = "https://amzn.in/d/link123";
+  assert.equal(amazonShortUrl(link), link);
+  assert.equal(amazonShortUrl(link + " https://www.amazon.in/dp/B0HBC8Q28H"), null);
+  assert.equal(amazonShortUrl("https://amzn.in.example.com/d/link123"), null);
+  let location = "https://www.amazon.com/dp/B0HBC8Q28H";
+  const mocked = t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    assert.equal(options.redirect, "manual");
+    assert.ok(url === link || url === "https://amzn.to/short");
+    return new Response(null, { status: 302, headers: { Location: url === link ? "https://amzn.to/short" : location } });
+  });
+  const signal = AbortSignal.timeout(2000);
+  assert.equal(await resolveAmazonLink(link, signal), null);
+  assert.equal(mocked.mock.callCount(), 2);
+  location = "https://www.amazon.in/dp/B0HBC8Q28H?th=1&tag=tracking";
+  assert.equal(await resolveAmazonLink(link, signal), "https://www.amazon.in/dp/B0HBC8Q28H?th=1");
 });
 
 test("only one Amazon India URL can be submitted", () => {
@@ -159,4 +180,109 @@ test("an Amazon storefront shell is rejected even if the provider returned plent
     title: "Amazon.in",
     text: storefront.repeat(4),
   }), null);
+});
+
+test("books match by equivalent ISBNs and reject another edition", () => {
+  const book = (isbn: string) => parseProduct({
+    url: "https://www.amazon.in/dp/0140449132",
+    title: "The Odyssey: Penguin Classics",
+    text: "# The Odyssey: Penguin Classics\nPaperback\n" + isbn + "\n"
+      + "Product details for this edition of The Odyssey, with an introduction and notes. Read the full publication information below.",
+  })!.identity;
+  const source = book("ISBN-10: 0140449132");
+  assert.equal(compareIdentity(source, book("ISBN-13: 9780140449136")), "match");
+  assert.equal(compareIdentity(source, book("ISBN-13: 9780140268867")), "mismatch");
+  assert.equal(compareIdentity(source, book("ISBN-13: 9780140449131")), "unknown");
+});
+
+test("general products require evidence of the selected variant", () => {
+  const item = (size: string, model = "C100") => parseProduct({
+    url: "https://www.amazon.in/dp/B075FBG2MF",
+    title: "Example Aster serum " + size,
+    text: "# Example Aster serum " + size + "\nBrand: Example\nModel Number: " + model + "\n"
+      + "Product details for this selected variant, including how to use it, ingredients, packaging and other manufacturer information.",
+  })!.identity;
+  const source = item("100 ml, Pack of 2");
+  assert.equal(compareIdentity(source, item("100 mL, 2 Pack")), "match");
+  assert.equal(compareIdentity(source, item("200 ml, Pack of 2")), "mismatch");
+  assert.equal(compareIdentity(source, item("100 ml, Pack of 1")), "mismatch");
+  assert.equal(compareIdentity(source, item("100 ml")), "unknown");
+  assert.equal(compareIdentity(source, item("100 ml, Pack of 2", "N/A")), "unknown");
+  assert.equal(categoryOf("Example charger for iPhone 16 Pro"), null);
+  assert.equal(categoryOf("Example case for iPhone 16 Pro"), null);
+  assert.equal(categoryOf("Samsung 43-inch Smart TV 2026 Voice Assistance Remote Control"), "tv");
+});
+
+test("a blocked Amazon listing can show its indexed title without claiming a price or a different ASIN", async t => {
+  const keys = ["TINYFISH_API_KEY", "FIRECRAWL_API_KEY", "DATABASE_URL"] as const;
+  const original = keys.map(key => process.env[key]);
+  t.after(() => keys.forEach((key, i) => {
+    if (original[i] === undefined) delete process.env[key];
+    else process.env[key] = original[i];
+  }));
+  process.env.TINYFISH_API_KEY = "test-key";
+  delete process.env.FIRECRAWL_API_KEY;
+  delete process.env.DATABASE_URL;
+  const url = "https://www.amazon.in/dp/B0GXBG2MNF?th=1";
+  t.mock.method(globalThis, "fetch", async (input: string | URL) => {
+    const endpoint = new URL(input);
+    if (endpoint.host === "api.fetch.tinyfish.ai") {
+      return Response.json({ results: [{ url, title: "Amazon.in", text: "Amazon navigation ".repeat(15) }] });
+    }
+    assert.match(endpoint.searchParams.get("query") ?? "", /site:amazon\.in "B0GXBG2MNF"/);
+    return Response.json({ results: [
+      { url: "https://amazon.in/dp/B0GXBG2MNX", title: "boAt Airdopes 223 : Amazon.in: Electronics" },
+      { url: "https://amazon.in/dp/B0GXBG2MNF", title: "Amazon.in" },
+      { url: "https://amazon.in/Airdopes/dp/B0GXBG2MNF",
+        title: "boAt Airdopes Plus 222 (Carbon Black) : Amazon.in: Electronics", snippet: "₹799, in stock" },
+    ] });
+  });
+  const events: CompareEvent[] = [];
+  await compare(url, undefined, AbortSignal.timeout(4000), Date.now() + 4000, event => events.push(event));
+  const source = events.find(event => event.type === "source")?.observation;
+  assert.equal(source?.identity.name, "boAt Airdopes Plus 222 (Carbon Black)");
+  assert.equal(source?.evidence, "search_index");
+  assert.equal(source?.offer.price, null);
+  assert.equal(source?.offer.stock, "unknown");
+  assert.ok(events.some(event => event.type === "retailer" && event.result.status === "unverified"));
+});
+
+test("a home product can return an offer from a discovered retailer", async t => {
+  const keys = ["DATABASE_URL", "FIRECRAWL_API_KEY", "SERPER_API_KEY", "TINYFISH_API_KEY"];
+  const original = keys.map(key => process.env[key]);
+  for (const key of ["DATABASE_URL", "FIRECRAWL_API_KEY", "SERPER_API_KEY"]) delete process.env[key];
+  process.env.TINYFISH_API_KEY = "test-key";
+  t.after(() => keys.forEach((key, i) => {
+    if (original[i] === undefined) delete process.env[key];
+    else process.env[key] = original[i];
+  }));
+  const amazon = "https://www.amazon.in/dp/B075FBG2MF";
+  const store = "https://www.jiomart.com/p/homeandkitchen/aster-cooler-box/123";
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit) => {
+    const endpoint = new URL(input);
+    if (endpoint.host === "api.fetch.tinyfish.ai") {
+      const [url] = JSON.parse(init.body as string).urls;
+      const title = "Aster Cooler Box 50 L";
+      const text = `# ${title}
+₹2,000
+Delivering to Mumbai 400001
+In stock
+Free delivery tomorrow
+Brand: Aster
+Model Number: ACB-50
+Insulated portable cooler box, with a durable carry handle and large capacity for food or drinks.`;
+      return Response.json({ results: [{ url, title, text }] });
+    }
+    const query = endpoint.searchParams.get("query") ?? "";
+    return Response.json({ results: query.startsWith("site:flipkart") ? [] : [
+      { url: store, title: "Aster Cooler Box ACB-50 50 L" },
+    ] });
+  });
+  const events: CompareEvent[] = [];
+  await compare(amazon, undefined, AbortSignal.timeout(4000), Date.now() + 4000, event => events.push(event));
+  const match = events.find(event => event.type === "retailer" && event.result.retailer.host === "jiomart.com");
+  const result = match?.type === "retailer" ? match.result : undefined;
+  assert.equal(result?.status, "in_stock");
+  assert.equal(result?.observation?.offer.price, 200000);
+  assert.equal(result?.extra, true);
 });

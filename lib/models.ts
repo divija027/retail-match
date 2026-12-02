@@ -53,6 +53,7 @@ export function applyModelEvidence(identity: Identity, source: string, payload: 
       if (field === "storage" && /storage|\brom\b/i.test(quote) && !/expandable/i.test(quote)) result.storage = Number(value);
     } else if ((field === "brand" || field === "model" || field === "colour" || field === "size") && literal(quote, value)) {
       if (field === "model" && !/\d/.test(value)) continue;
+      if (field === "model" && !result.category && !/\b(?:item model|model (?:name|no\.?|number)|manufacturer part number|mpn|style (?:number|code))\b/i.test(quote)) continue;
       if (field === "size" && !/\bselected size\b/i.test(quote)) continue;
       result[field] = value;
     }
