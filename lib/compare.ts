@@ -141,7 +141,14 @@ async function similarOnFlipkart(source: Identity, hits: SearchHit[], cached: Ca
   }).slice(0, 6);
   const budget = timeLeft(end);
   const ranked = budget > 850 ? await rank(source, candidates, cached, within(signal, Math.min(1100, budget))) : candidates;
-  return ranked.slice(0, 3).map(hit => ({ title: hit.title.split(/price in india| - buy/i)[0].trim().slice(0, 180), url: hit.url }));
+  const seen = new Set<string>();
+  return ranked.flatMap(hit => {
+    const title = hit.title.split(/price in india| - buy/i)[0].trim();
+    const key = normalized(modelFromTitle(title, source.category) ?? title);
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return [{ title: title.slice(0, 180), url: hit.url }];
+  }).slice(0, 3);
 }
 
 async function checkBatch(hits: SearchHit[], retailer: Retailer, source: Identity, cached: Cache, signal: AbortSignal, end: number, pin: string) {

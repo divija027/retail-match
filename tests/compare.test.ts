@@ -355,6 +355,7 @@ test("the boAt dork surfaces the exact official variant, with Spidra confirming 
     if (query.startsWith("site:boat-lifestyle.com")) return Response.json({ results: [{ url: store, title: "boAt Airdopes Plus 222" }] });
     if (query.startsWith("site:flipkart.com")) return Response.json({ results: [
       { url: "https://www.flipkart.com/plus-223/p/itm123", title: "boAt Airdopes Plus 223" },
+      { url: "https://www.flipkart.com/plus-223-spatial-audio/p/itm456", title: "boAt Airdopes Plus 223, Spatial Audio" },
     ] });
     return Response.json({ results: [] });
   });
