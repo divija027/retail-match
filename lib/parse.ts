@@ -1,7 +1,7 @@
 import { PIN, type Category, type Identity, type Observation } from "./domain.ts";
 
 export type ProductPage = { url: string; title: string; text: string };
-const unavailablePage = /^(?:site maintenance|just a moment|sorry! something went wrong|page not found|access denied|robot check)$/i;
+const unavailablePage = /^(?:amazon\.in|site maintenance|just a moment|sorry! something went wrong|page not found|access denied|robot check)$/i;
 
 const brands = /^(?:buy\s+)?(Samsung|Apple|Realme|Redmi|Xiaomi|POCO|Nothing|Motorola|OnePlus|Vivo|OPPO|iQOO|Google|Nokia|Sony|LG|TCL|Hisense|Panasonic|Haier|Acer|Toshiba|Vu|Infinix|Lava|Tecno|Nike|Adidas|Puma|Reebok|Skechers|ASICS|New Balance|U\.S\. Polo Assn\.?|Levi.s|H&M|Decathlon)\b/i;
 

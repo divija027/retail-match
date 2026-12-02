@@ -1,9 +1,9 @@
 import { env } from "cloudflare:workers";
 import { z } from "zod";
 import { compare } from "../../../lib/compare.ts";
-import { amazonUrl, CROMA, DEADLINE_MS, FLIPKART, MYNTRA, type CompareEvent, type Retailer } from "../../../lib/domain.ts";
+import { AMAZON_LINK_ERROR, amazonUrl, CROMA, DEADLINE_MS, FLIPKART, MYNTRA, type CompareEvent, type Retailer } from "../../../lib/domain.ts";
 
-const body = z.object({ url: z.string().max(2500), retailer: z.enum([FLIPKART.host, CROMA.host, MYNTRA.host]).optional() });
+const body = z.strictObject({ url: z.string().max(2500), retailer: z.enum([FLIPKART.host, CROMA.host, MYNTRA.host]).optional() });
 const bindings = env as unknown as { COMPARE_LIMIT?: { limit(options: { key: string }): Promise<{ success: boolean }> } };
 
 async function readBody(request: Request) {
@@ -29,9 +29,11 @@ export async function POST(request: Request) {
   const end = Date.now() + DEADLINE_MS;
   const origin = request.headers.get("origin");
   if (origin && origin !== new URL(request.url).origin) return Response.json({ error: "Submit from the comparison page." }, { status: 403 });
+  const contentType = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  if (contentType !== "application/json") return Response.json({ error: "Send the link as JSON." }, { status: 415 });
   const input = body.safeParse(await readBody(request).catch(() => null));
   const url = input.success && amazonUrl(input.data.url);
-  if (!input.success || !url) return Response.json({ error: "Paste a full Amazon India product link." }, { status: 400 });
+  if (!input.success || !url) return Response.json({ error: AMAZON_LINK_ERROR }, { status: 400 });
   const client = request.headers.get("cf-connecting-ip");
   if (bindings.COMPARE_LIMIT && client && !(await bindings.COMPARE_LIMIT.limit({ key: client })).success) {
     return Response.json({ error: "Too many comparisons. Wait a minute and try again." }, { status: 429, headers: { "Retry-After": "60" } });

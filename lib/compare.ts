@@ -146,7 +146,7 @@ export async function compare(url: string, only: string | undefined, signal: Abo
   const cached = cache(signal);
   const source = await observe(url, cached, signal, end);
   if (!source) {
-    emit({ type: "error", message: "Amazon didn’t return a readable product page. Check the link and try again." });
+    emit({ type: "error", message: "Amazon returned a page without product details. Try the link again." });
     return;
   }
   const knownIdentity = isComplete(source.identity) ? undefined
@@ -154,7 +154,7 @@ export async function compare(url: string, only: string | undefined, signal: Abo
   if (knownIdentity && compareIdentity(knownIdentity, source.identity) !== "mismatch") source.identity = knownIdentity;
   const category = source.identity.category;
   if (!category) {
-    emit({ type: "error", message: "Couldn’t identify a supported category from the Amazon listing." });
+    emit({ type: "error", message: "Couldn’t identify a supported product. Compare phones, TVs, sneakers, T-shirts, polos, or jerseys." });
     return;
   }
   if (!source.identity.model) source.identity.model = modelFromTitle(source.identity.name, category);

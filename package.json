@@ -33,7 +33,7 @@
     "start": "wrangler dev --config dist/server/wrangler.json",
     "deploy": "vinext-cloudflare deploy --config dist/server/wrangler.json",
     "check-types": "tsc --noEmit",
-    "lint": "oxlint app lib tests",
+    "lint": "oxlint app lib tests proxy.ts",
     "test:run": "node --test tests/*.test.ts"
   }
 }

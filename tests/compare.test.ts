@@ -17,6 +17,24 @@ test("Amazon URLs are validated without losing the variant", () => {
   assert.equal(productUrl("https://www.flipkart.com/search?q=sony", FLIPKART), null);
 });
 
+test("only one Amazon India URL can be submitted", () => {
+  const first = "https://www.amazon.in/dp/B0HBC8Q28H";
+  const second = "https://www.amazon.in/dp/B0F835K3HL";
+  for (const separator of ["\n", " ", "\t", ",", ""]) {
+    assert.equal(amazonUrl(first + separator + second), null);
+  }
+  assert.equal(amazonUrl("  " + first + "  "), first);
+  assert.equal(amazonUrl(first + "?tag=a%20b"), first);
+});
+
+test("active-content schemes and raw markup are rejected at the URL boundary", () => {
+  const listing = "https://www.amazon.in/dp/B0HBC8Q28H";
+  assert.equal(amazonUrl("javascript:placeholder"), null);
+  assert.equal(amazonUrl("<b>" + listing + "</b>"), null);
+  assert.equal(amazonUrl(listing + "?tag=<b>text</b>"), null);
+  assert.equal(amazonUrl(listing + "?tag=%3Cb%3Etext%3C%2Fb%3E"), listing);
+});
+
 test("exact model and category fields defeat generic near matches", () => {
   assert.equal(compareIdentity(tv, { ...tv, brand: "SAMSUNG" }), "match");
   assert.equal(compareIdentity(tv, { ...tv, model: "UA43F5600FUXXL" }), "mismatch");
@@ -132,4 +150,13 @@ test("a Jev failure preserves the embedding shortlist order", async t => {
   }, AbortSignal.timeout(3000));
   assert.equal(fetch.mock.callCount(), 1);
   assert.equal(scored[0].url, hits[1].url);
+});
+
+test("an Amazon storefront shell is rejected even if the provider returned plenty of navigation text", () => {
+  const storefront = "Amazon shopping menu, sign in, returns and orders, delivery location and generic browsing content.";
+  assert.equal(parseProduct({
+    url: "https://www.amazon.in/dp/B0GXBG2MNF?th=1",
+    title: "Amazon.in",
+    text: storefront.repeat(4),
+  }), null);
 });

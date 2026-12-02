@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState, type FormEvent } from "react";
-import { PIN, type CompareEvent, type Observation, type Offer, type Result, type Retailer } from "../lib/domain.ts";
+import { AMAZON_LINK_ERROR, amazonUrl, PIN, type CompareEvent, type Observation, type Offer, type Result, type Retailer } from "../lib/domain.ts";
 
 const money = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 });
 const timestamp = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" });
@@ -127,7 +127,12 @@ export default function Home() {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    void run(input.trim());
+    const url = amazonUrl(input);
+    if (!url) {
+      setError(AMAZON_LINK_ERROR);
+      return;
+    }
+    void run(url);
   }
 
   const extras = Object.values(results).filter(result => result.extra);
@@ -142,11 +147,11 @@ export default function Home() {
       </header>
       <section className="intro">
         <h1>Find the same product.</h1>
-        <p>Compare a listing from Amazon India with other stores.</p>
+        <p>Compare phones, TVs, sneakers, T-shirts, polos, and jerseys from Amazon India.</p>
         <form onSubmit={submit}>
           <label htmlFor="product-url">Amazon India product link</label>
           <div className="url-row">
-            <input id="product-url" type="url" name="url" autoComplete="off" placeholder="https://www.amazon.in/dp/…" required
+            <input id="product-url" type="text" inputMode="url" name="url" autoComplete="off" placeholder="https://www.amazon.in/dp/…" required
               maxLength={2500} value={input} onChange={event => setInput(event.target.value)} />
             <button type="submit">Compare <span aria-hidden="true">→</span></button>
           </div>

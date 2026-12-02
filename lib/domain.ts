@@ -1,5 +1,6 @@
 export const PIN = "400001";
 export const DEADLINE_MS = 12_000;
+export const AMAZON_LINK_ERROR = "Paste exactly one full Amazon India product link.";
 
 export type Category = "tv" | "phone" | "sneakers" | "apparel";
 export type Status = "in_stock" | "out_of_stock" | "not_listed" | "not_deliverable" | "unverified";
@@ -58,8 +59,15 @@ export function matchesHost(url: URL, host: string) {
 }
 
 export function amazonUrl(input: string): string | null {
-  const url = URL.parse(input.trim());
-  if (!url || !matchesHost(url, "amazon.in")) return null;
+  const raw = input.trim();
+  if (!/^https:\/\//i.test(raw) || /[\s\p{Cc}<>"\\]/u.test(raw) || /https?:\/\//i.test(raw.slice(8))) return null;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (!matchesHost(url, "amazon.in")) return null;
   const asin = url.pathname.match(/\/(?:dp|gp\/product)\/([a-z0-9]{10})(?=\/|$)/i)?.[1];
   if (!asin) return null;
   const canonical = new URL("https://www.amazon.in/dp/" + asin.toUpperCase());

@@ -45,3 +45,9 @@ pnpm deploy
 The app reports **Couldn’t verify** when a retailer blocks a read, omits a required field or lacks explicit purchase evidence for the checked PIN. Generic delivery banners are insufficient to confirm serviceability. The first version reads public product pages and does not interact with delivery forms. Broader TV discovery verifies additional retailer domains from the supported-store list.
 
 See the [domain glossary](CONTEXT.md) and the [matching decision](docs/adr/0001-evidence-before-match.md).
+
+## Input and capacity
+
+The form and API accept one HTTPS Amazon India product link. Provider text is rendered as text and product links come from approved retailer domains. The production page uses a script nonce, and the page and comparison API send `X-Content-Type-Options: nosniff`.
+
+Results stream without pagination. The main comparison shows two retailer cards, with up to two additional TV results. The Worker caps discovery and product-page checks, enforces an approximate per-IP rate limit at each Cloudflare location, and reads fresh offers from the Neon cache. Search and provider quotas still bound throughput. The comparison design is ready for demo traffic; high-concurrency capacity needs a measured load test.
