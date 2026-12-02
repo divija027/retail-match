@@ -185,9 +185,9 @@ test("an Amazon storefront shell is rejected even if the provider returned plent
 test("books match by equivalent ISBNs and reject another edition", () => {
   const book = (isbn: string) => parseProduct({
     url: "https://www.amazon.in/dp/0140449132",
-    title: "The Odyssey: Penguin Classics",
-    text: "# The Odyssey: Penguin Classics\nPaperback\n" + isbn + "\n"
-      + "Product details for this edition of The Odyssey, with an introduction and notes. Read the full publication information below.",
+    title: "Crime & Punishment: Penguin Classics",
+    text: "# Crime & Punishment: Penguin Classics\nPaperback\n" + isbn + "\n"
+      + "Product details for this edition of Crime and Punishment, with an introduction and notes. Read the full publication information below.",
   })!.identity;
   const source = book("ISBN-10: 0140449132");
   assert.equal(compareIdentity(source, book("ISBN-13: 9780140449136")), "match");
@@ -229,7 +229,11 @@ test("a blocked Amazon listing can show its indexed title without claiming a pri
     if (endpoint.host === "api.fetch.tinyfish.ai") {
       return Response.json({ results: [{ url, title: "Amazon.in", text: "Amazon navigation ".repeat(15) }] });
     }
-    assert.match(endpoint.searchParams.get("query") ?? "", /site:amazon\.in "B0GXBG2MNF"/);
+    const query = endpoint.searchParams.get("query");
+    if (query === 'site:amazon.in "B0GXBG2MNF"') return Response.json({ results: [
+      { url: "https://amazon.in/dp/B0GXBG2MNF", title: "Amazon.in" },
+    ] });
+    assert.equal(query, "B0GXBG2MNF Amazon India");
     return Response.json({ results: [
       { url: "https://amazon.in/dp/B0GXBG2MNX", title: "boAt Airdopes 223 : Amazon.in: Electronics" },
       { url: "https://amazon.in/dp/B0GXBG2MNF", title: "Amazon.in" },

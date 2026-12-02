@@ -58,13 +58,23 @@ async function observe(url: string, cached: Cache, signal: AbortSignal, end: num
 async function amazonIndex(url: string, signal: AbortSignal) {
   const direct = url.split("?")[0];
   const asin = direct.split("/").at(-1);
-  const hits = await search('site:amazon.in "' + asin + '"', within(signal, 2300));
-  for (const hit of hits) {
-    if (amazonUrl(hit.url)?.split("?")[0] !== direct) continue;
-    const product = indexedAmazonProduct(url, hit.title);
-    if (product) return product;
+  const abort = new AbortController();
+  const budget = within(AbortSignal.any([signal, abort.signal]), 3600);
+  try {
+    return await Promise.any(['site:amazon.in "' + asin + '"', asin + " Amazon India"].map(async query => {
+      const hits = await search(query, budget);
+      for (const hit of hits) {
+        if (amazonUrl(hit.url)?.split("?")[0] !== direct) continue;
+        const product = indexedAmazonProduct(url, hit.title);
+        if (product) return product;
+      }
+      throw new Error("No indexed title for this ASIN");
+    }));
+  } catch {
+    return null;
+  } finally {
+    abort.abort();
   }
-  return null;
 }
 
 function collection(hits: SearchHit[], retailer: Retailer, seen: Set<string>): SearchHit[] {
@@ -165,7 +175,7 @@ async function extras(source: Identity, primary: Retailer[], cached: Cache, sign
 export async function compare(url: string, only: string | undefined, signal: AbortSignal, end: number, emit: Emit) {
   const cached = cache(signal);
   const source = await observe(url, cached, signal, end)
-    ?? (timeLeft(end) > 700 ? await amazonIndex(url, signal).catch(() => null) : null);
+    ?? (timeLeft(end) > 700 ? await amazonIndex(url, signal) : null);
   if (!source) {
     emit({ type: "error", message: "Amazon returned a page without product details. Try the link again." });
     return;
