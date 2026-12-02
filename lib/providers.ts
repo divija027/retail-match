@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { amazonShortUrl, amazonUrl, BLINKIT, BOAT, BOMBAY, HAVELLS, listingKey, matchesHost, normalized, productUrl, type Identity, type Observation, type Retailer } from "./domain.ts";
+import { amazonShortUrl, amazonUrl, BLINKIT, BOAT, BOMBAY, CASIO, HAVELLS, listingKey, matchesHost, MYNTRA, normalized, productUrl, type Identity, type Observation, type Retailer } from "./domain.ts";
 import { parseIdentity, type ProductPage } from "./parse.ts";
 
 const searchHit = z.object({ url: z.string().max(2000), title: z.string().default(""), snippet: z.string().default("") });
@@ -130,7 +130,7 @@ export async function fireRead(url: string, signal: AbortSignal, retailer?: Reta
   if (!token) return null;
   const response = await fetch("https://api.firecrawl.dev/v2/scrape", {
     method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-    body: JSON.stringify({ url, formats: ["markdown"], onlyMainContent: true, location: { country: "IN", languages: ["en-IN"] }, maxAge: 0 }),
+    body: JSON.stringify({ url, formats: ["markdown"], onlyMainContent: true, location: { country: "IN", languages: ["en-IN"] }, maxAge: retailer === CASIO ? 86_400_000 : 0 }),
     signal,
   });
   const result = firePage.parse(await data(response)).data;
@@ -147,6 +147,35 @@ const catalogProduct = z.object({
   offers: z.object({ price: z.coerce.number().positive().max(100_000_000),
     priceCurrency: z.literal("INR"), availability: z.string().optional() }),
 });
+
+const myntraProduct = z.object({ pdpData: z.object({
+  id: z.number().int().positive(), name: z.string().max(500), brand: z.object({ name: z.string().max(100) }),
+  price: z.object({ discounted: z.number().positive().max(100_000_000) }),
+  sizes: z.array(z.object({ available: z.boolean() })).min(1).max(100),
+}) });
+
+export async function myntraWatchRead(input: string, signal: AbortSignal): Promise<Observation | null> {
+  const url = productUrl(input, MYNTRA);
+  if (!url) return null;
+  const target = new URL(url);
+  target.hostname = "www.myntra.com";
+  const response = await fetch(target, { redirect: "error", signal });
+  if (!response.ok || !validReturnedUrl(url, response.url || url, MYNTRA)) return null;
+  const html = await response.text();
+  const payload = html.match(/<script>\s*window\.__myx\s*=\s*(\{[\s\S]{1,400000}?\})\s*;?\s*<\/script>/)?.[1];
+  if (!payload) return null;
+  const parsed = myntraProduct.safeParse(JSON.parse(payload));
+  if (!parsed.success) return null;
+  const item = parsed.data.pdpData;
+  if (listingKey(url) !== MYNTRA.host + ":" + item.id) return null;
+  const identity = parseIdentity(item.name, ["Brand: " + item.brand.name,
+    ...(target.pathname.startsWith("/watches/") ? ["Product Type: Watch"] : [])]);
+  return { url: target.href, identity, offer: {
+    price: Math.round(item.price.discounted * 100), fee: null,
+    stock: item.sizes.some(size => size.available) ? "in_stock" : "out_of_stock",
+    delivery: "unknown", checkedSize: null, checkedAt: new Date().toISOString(),
+  } };
+}
 
 export async function catalogRead(url: string, retailer: Retailer, signal: AbortSignal): Promise<Observation | null> {
   if (retailer !== HAVELLS && retailer !== BLINKIT) return null;

@@ -15,7 +15,13 @@ const statuses = {
 
 function Price({ observation }: { observation: Observation }) {
   const { offer } = observation;
-  if (offer.price === null) return <p className="price-unavailable">Price unavailable</p>;
+  if (offer.price === null) return (
+    <div>
+      <p className="price-unavailable">{offer.pagePrice !== undefined ? "Live price unavailable" : offer.mrp !== undefined ? "Selling price unavailable" : "Price unavailable"}</p>
+      {offer.pagePrice !== undefined && <p className="detail">Page price {money.format(offer.pagePrice / 100)}</p>}
+      {offer.mrp !== undefined && <p className="detail">MRP {money.format(offer.mrp / 100)}</p>}
+    </div>
+  );
   return (
     <div>
       <p className="price">{money.format(offer.price / 100)}</p>
@@ -30,8 +36,8 @@ function verifiedTotal(offer: Offer | undefined) {
 }
 
 function AmazonCard({ source, loading }: { source: Observation; loading: boolean }) {
-  const { model, screen, ram, storage, colour, size } = source.identity;
-  const facts = [model, screen && screen + " inch", ram && ram + " GB RAM", storage && storage + " GB storage",
+  const { model, watchCode, screen, ram, storage, colour, size } = source.identity;
+  const facts = [model, watchCode, screen && screen + " inch", ram && ram + " GB RAM", storage && storage + " GB storage",
     colour, size && "Size " + size].filter(Boolean);
   const { stock, delivery } = source.offer;
   const deliveryText = {

@@ -4,7 +4,7 @@ export const DEADLINE_MS = 12_000;
 export const AMAZON_READ_MS = 24_000;
 export const AMAZON_LINK_ERROR = "Paste exactly one Amazon India product link.";
 
-export type Category = "tv" | "phone" | "sneakers" | "apparel";
+export type Category = "tv" | "phone" | "sneakers" | "apparel" | "watch";
 export type Status = "in_stock" | "out_of_stock" | "not_listed" | "not_deliverable" | "unverified";
 
 export type Identity = {
@@ -13,6 +13,7 @@ export type Identity = {
   brand: string | null;
   model: string | null;
   modelName?: string;
+  watchCode?: string;
   screen: number | null;
   ram: number | null;
   storage: number | null;
@@ -24,6 +25,8 @@ export type Identity = {
 
 export type Offer = {
   price: number | null;
+  pagePrice?: number;
+  mrp?: number;
   fee: number | null;
   stock: "in_stock" | "out_of_stock" | "unknown";
   delivery: "deliverable" | "restricted" | "unknown";
@@ -37,6 +40,7 @@ export type Retailer = { host: string; name: string; discovered?: true };
 export const FLIPKART = { host: "flipkart.com", name: "Flipkart" };
 export const CROMA = { host: "croma.com", name: "Croma" };
 export const MYNTRA = { host: "myntra.com", name: "Myntra" };
+export const CASIO = { host: "casio.com", name: "Casio India" };
 export const BOAT = { host: "boat-lifestyle.com", name: "boAt" };
 export const BOMBAY = { host: "bombayshavingcompany.com", name: "Bombay Shaving Company" };
 export const HAVELLS = { host: "havells.com", name: "Havells" };
@@ -44,7 +48,7 @@ export const ZEPTO = { host: "zepto.com", name: "Zepto" };
 export const BLINKIT = { host: "blinkit.com", name: "Blinkit" };
 export const BIGBASKET = { host: "bigbasket.com", name: "BigBasket" };
 export const EXTRA_STORES: Retailer[] = [
-  CROMA, MYNTRA,
+  CROMA, MYNTRA, CASIO,
   { host: "reliancedigital.in", name: "Reliance Digital" },
   { host: "vijaysales.com", name: "Vijay Sales" },
   { host: "jiomart.com", name: "JioMart" },
@@ -133,6 +137,8 @@ export function productUrl(input: string, retailer: Retailer): string | null {
   if (retailer.host === FLIPKART.host && (!/\/p\/itm[a-z0-9]+\/?$/i.test(path) || (/\/p\/itme\/?$/i.test(path) && !pid))) return null;
   if (retailer.host === CROMA.host && !/\/p\/\d+\/?$/i.test(path)) return null;
   if (retailer.host === MYNTRA.host && !/\/\d+\/buy\/?$/i.test(path)) return null;
+  if (retailer === CASIO && (!["casio.com", "www.casio.com"].includes(url.hostname)
+    || !/^\/in\/watches\/[a-z0-9-]+\/product\.[a-z0-9-]+\/?$/i.test(path))) return null;
   if (retailer.host === "samsung.com" && !path.startsWith("/in/")) return null;
   if (retailer.host === "boat-lifestyle.com" && !/^\/products\/[a-z0-9-]+\/?$/i.test(path)) return null;
   if (retailer === BOMBAY && (!["bombayshavingcompany.com", "www.bombayshavingcompany.com"].includes(url.hostname)
@@ -159,6 +165,8 @@ export function listingKey(input: string) {
   const host = url.hostname.replace(/^(?:\d+\.)?www\./, "");
   if (host === "flipkart.com") return host + ":" + (url.searchParams.get("pid") ?? url.pathname.match(/\/p\/(itm[a-z0-9]+)/i)?.[1]);
   if (host === BOAT.host || host === BOMBAY.host) return host + url.pathname.replace(/\/$/, "");
+  if (host === MYNTRA.host) return host + ":" + url.pathname.match(/\/(\d+)\/buy\/?$/i)?.[1];
+  if (host === CASIO.host) return host + url.pathname.toLowerCase().replace(/\/$/, "");
   if (host === "bigbasket.com" || host === "bbnow.bigbasket.com") return "bigbasket.com:" + url.pathname.split("/")[2];
   if ([HAVELLS.host, ZEPTO.host, BLINKIT.host].includes(host)) return host + ":" + url.pathname.split("/").filter(Boolean).at(-1);
   return host + url.pathname + url.search;
@@ -200,6 +208,18 @@ function compareGeneral(source: Identity, target: Identity) {
 
 export function compareIdentity(source: Identity, target: Identity): "match" | "mismatch" | "unknown" {
   if (!source.category) return compareGeneral(source, target);
+  if (source.category === "watch") {
+    if (target.category !== "watch") return target.category ? "mismatch" : "unknown";
+    if (!source.brand || !target.brand) return "unknown";
+    if (normalized(source.brand) !== normalized(target.brand)) return "mismatch";
+    if (source.watchCode && target.watchCode) return source.watchCode === target.watchCode ? "match" : "mismatch";
+    const left = source.model && watchModelKey(source.model);
+    const right = target.model && watchModelKey(target.model);
+    if (!left || !right) return "unknown";
+    if (left === right) return "match";
+    if (normalized(source.brand) === "casio" && left.replace(/1(?:Q|DF)$/, "1") === right.replace(/1(?:Q|DF)$/, "1")) return "unknown";
+    return "mismatch";
+  }
   const keys: (keyof Identity)[] = ["brand", "model", "category"];
   if (source.category === "tv") keys.push("screen");
   if (source.category === "phone") keys.push("ram", "storage");
@@ -220,6 +240,8 @@ export function compareIdentity(source: Identity, target: Identity): "match" | "
   return missing ? "unknown" : "match";
 }
 
+export const watchModelKey = (model: string) => model.toUpperCase().replace(/[ -]/g, "");
+
 export function resultFor(retailer: Retailer, observation: Observation, source: Identity): Result {
   const { offer } = observation;
   const sizeKnown = !source.size || (offer.checkedSize && normalized(offer.checkedSize) === normalized(source.size));
@@ -237,6 +259,6 @@ export function resultFor(retailer: Retailer, observation: Observation, source: 
 
 export function retailersFor(category: Category | null) {
   if (category === "phone" || category === "tv") return [FLIPKART, CROMA];
-  if (category === "sneakers" || category === "apparel") return [FLIPKART, MYNTRA];
+  if (category === "sneakers" || category === "apparel" || category === "watch") return [FLIPKART, MYNTRA];
   return [FLIPKART];
 }

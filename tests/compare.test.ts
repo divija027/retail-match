@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { amazonShortUrl, amazonUrl, compareIdentity, FLIPKART, productUrl, resultFor, type CompareEvent, type Identity } from "../lib/domain.ts";
 import { applyModelEvidence, rank } from "../lib/models.ts";
-import { categoryOf, parseProduct } from "../lib/parse.ts";
+import { categoryOf, parseIdentity, parseProduct } from "../lib/parse.ts";
 import { compare } from "../lib/compare.ts";
 import { resolveAmazonLink, search } from "../lib/providers.ts";
 import { parseSpidra } from "../lib/spidra.ts";
@@ -607,4 +607,85 @@ test("an exact Zepto model in the product URL survives a blocked retailer read",
   assert.equal(found.result.listing?.url, zepto);
   assert.equal(found.result.status, "unverified");
   assert.equal(found.result.listing?.price, undefined);
+});
+
+test("watch codes distinguish variants and a watch category label cannot turn accessories into matches", () => {
+  const casio = parseIdentity("Casio A-158WA-1Q Digital Watch D011", []);
+  assert.equal(compareIdentity(casio, parseIdentity("CASIO A158WA-1DF Digital Watch D011", [])), "match");
+  assert.equal(compareIdentity(casio, parseIdentity("CASIO A-158WA-1Q Digital Watch D013", [])), "mismatch");
+  assert.equal(compareIdentity(casio, parseIdentity("CASIO A158WA-1DF Watch", [])), "unknown");
+  assert.equal(parseIdentity("Watch Strap for Casio A-158WA-1Q D011", ["Product Type: Watch", "Brand: Casio"]).category, null);
+});
+
+test("a Casio comparison finds the public model, keeps Amazon’s page price and checks actual watch listings", async t => {
+  const keys = ["TINYFISH_API_KEY", "FIRECRAWL_API_KEY", "SPIDRA_API_KEY", "DATABASE_URL"] as const;
+  const previous = keys.map(key => process.env[key]);
+  t.after(() => keys.forEach((key, index) => {
+    if (previous[index] === undefined) delete process.env[key];
+    else process.env[key] = previous[index];
+  }));
+  for (const key of keys.slice(0, 3)) process.env[key] = "test-key";
+  delete process.env.DATABASE_URL;
+  const url = "https://www.amazon.in/dp/B000GAYQJ0";
+  const title = "Casio Vintage A-158WA-1Q Digital Grey Dial Unisex Watch Silver Metal Strap (D011)";
+  const casio = "https://www.casio.com/in/watches/casio/product.A158WA-1/";
+  const myntra = "https://www.myntra.com/watches/casio/casio-vintage-men-watch-d011-a-158wa-1q/251023/buy";
+  const flipkart = "https://www.flipkart.com/casio-a-158wa-1df-digital-watch-d011/p/itmf3zhdga85ghju";
+  const accessory = "https://www.flipkart.com/casio-screen-guard/p/itm123";
+  const dial = "CASIO A158WA-1DF Digital Watch D011";
+  const padded = "\n\nMade with a stainless steel band and adjustable clasp. It has a digital display, quartz movement, and a two year limited manufacturer warranty.";
+  const queries: string[] = [];
+  const fetched: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit) => {
+    const endpoint = new URL(input);
+    if (endpoint.host === "api.spidra.io" && init.method === "POST") {
+      return Response.json({ jobId: "550e8400-e29b-41d4-a716-446655440000" }, { status: 202 });
+    }
+    if (endpoint.host === "api.spidra.io") return Response.json({ status: "completed", result: { content: {
+      asin: "B000GAYQJ0", url, marketplace: "amazon.in", title, brand: "Casio", modelNumber: "451252",
+      availability: "Currently unavailable", deliverTo: "Mumbai 400001",
+    } } });
+    if (endpoint.hostname === "www.myntra.com") return new Response("<script>window.__myx = " + JSON.stringify({ pdpData: {
+      id: 251023, name: "Casio Vintage Series A-158WA-1Q Grey Digital Dial Metal D011", brand: { name: "CASIO" },
+      price: { mrp: 1895, discounted: 1895 }, sizes: [{ label: "Onesize", available: true }],
+    } }) + "</script>");
+    const body = endpoint.host === "api.search.tinyfish.ai" ? {} : JSON.parse(init.body as string);
+    if (endpoint.pathname === "/v2/scrape") return body.url === casio ? Response.json({ data: { metadata: { url: casio, title: "A158WA-1 | CASIO INDIA" },
+      markdown: "# A158WA-1\n\nMRP ₹1,895\n\nIndian Product Code\n\nD011" + padded,
+    } }) : new Response(null, { status: 404 });
+    if (endpoint.host === "api.fetch.tinyfish.ai") {
+      const [asked] = body.urls;
+      fetched.push(asked);
+      if (asked === url) return Response.json({ results: [{ url, title: "Casio Vintage A-158WA-1Q Digital Watch",
+        text: "Items you recently viewed\n₹299\n\n# " + title + "\n\n₹1,893.00\n\nM.R.P.: ₹1,895.00\n\nModel Number: 451252" + padded }] });
+      if (asked === flipkart) return Response.json({ results: [{ url: flipkart, title: dial,
+        text: "# " + dial + "\n\n₹1,195\n\nBuy at ₹956\n\nStyle Code: D011" + padded }] });
+      return Response.json({ results: [] });
+    }
+    if (endpoint.host === "api.search.tinyfish.ai") return Response.json({ results: [] });
+    const { query, location } = body;
+    assert.equal(location, "India");
+    queries.push(query);
+    const web = query.startsWith("site:flipkart.com") ? [
+      { url: accessory, title: "Screen Guard for Casio A-158WA-1Q Digital Watch D011" }, { url: flipkart, title: dial },
+    ] : query.startsWith("site:myntra.com") ? [{ url: myntra, title: "Buy Casio Vintage Series A 158WA 1Q Grey Digital Dial Metal D011 - Accessories for Men" }]
+      : [{ url: casio, title: "A158WA-1 | CASIO INDIA" }];
+    return Response.json({ success: true, data: { web } });
+  });
+  const events: CompareEvent[] = [];
+  await compare(url, undefined, AbortSignal.timeout(6000), Date.now() + 6000, event => events.push(event));
+  const source = events.filter(e => e.type === "source").at(-1)?.observation;
+  assert.equal(source?.identity.model, "A-158WA-1Q");
+  assert.equal(source?.offer.stock, "out_of_stock");
+  assert.equal(source?.offer.price, null);
+  assert.equal(source?.offer.pagePrice, 189300);
+  assert.ok(queries.some(query => query.includes('"D011"') && !query.includes("site:")));
+  assert.ok(queries.every(query => !query.includes("451252")));
+  assert.ok(!fetched.includes(accessory));
+  const results = events.filter(e => e.type === "retailer").map(e => e.result);
+  assert.equal(results.filter(result => result.retailer.host === "flipkart.com").at(-1)?.observation?.offer.price, 119500);
+  assert.equal(results.filter(result => result.retailer.host === "myntra.com").at(-1)?.observation?.offer.price, 189500);
+  const official = results.filter(result => result.retailer.host === "casio.com").at(-1)?.observation?.offer;
+  assert.equal(official?.price, null);
+  assert.equal(official?.mrp, 189500);
 });

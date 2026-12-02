@@ -11,11 +11,14 @@ Think of it like looking for the same toy in two shops. First, we read the name 
 | Phones | Flipkart, Croma | Brand, model, RAM, storage |
 | TVs | Flipkart, Croma | Brand, full model, screen size |
 | Sneakers and apparel | Flipkart, Myntra | Brand, model or style code, colour |
+| Watches | Flipkart, Myntra | Brand and full manufacturer model or verified local product code |
 | Other products | Flipkart | Matching barcode or ISBN, or brand and manufacturer model with matching variant details |
 
 Every Amazon India product category can enter the comparison. Firecrawl searches the open web with India localization using the public model and product title. The app also checks its default retailers independently and can show up to three additional stores. A branded model link can appear when the exact variant or purchase details are unverified. When no exact Flipkart listing can be confirmed, the app can suggest up to three similar Flipkart products separately. Fashion availability follows the Amazon-selected size when available. Stock and delivery are separate. The app checks the optional delivery PIN and defaults to Mumbai `400001`. **Use my location** prompts for permission and sends approximate coordinates from the browser to BigDataCloud to suggest an editable PIN. The comparison API receives the PIN, and offer cache entries are scoped to it.
 
 Spidra requests the Amazon listing and applies the checked PIN. An exact-ASIN search result can provide the initial name and start discovery while the live offer loads. Retailer results based on that early information are provisional until the Amazon variant is confirmed. If Spidra adds the variant SKU, the app can recheck the official Bombay Shaving Company store with that SKU. Retailers that only expose public, unscoped stock data can show an observed price or stock signal with delivery still unverified.
+
+Watch discovery searches both the manufacturer model and the local product code when available. It checks Myntra’s public product data for a listed price and stock. The Casio India catalogue can show an MRP. When Amazon has no live watch price, the app can show a separately labelled price from the matching Amazon product page. MRP and page prices are excluded from delivered-price comparisons.
 
 ## Run locally
 

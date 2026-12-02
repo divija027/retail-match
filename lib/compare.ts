@@ -1,12 +1,12 @@
 import { cache, type Cache } from "./cache.ts";
 import {
-  AMAZON_READ_MS, amazonUrl, BIGBASKET, BLINKIT, BOAT, BOMBAY, compareIdentity, DEADLINE_MS, EXTRA_STORES, FLIPKART, HAVELLS,
-  listingKey, normalized, PIN, productUrl, resultFor, retailerFromSearch, retailersFor, ZEPTO,
+  AMAZON_READ_MS, amazonUrl, BIGBASKET, BLINKIT, BOAT, BOMBAY, CASIO, compareIdentity, DEADLINE_MS, EXTRA_STORES, FLIPKART, HAVELLS,
+  listingKey, MYNTRA, normalized, PIN, productUrl, resultFor, retailerFromSearch, retailersFor, ZEPTO,
   type CompareEvent, type Identity, type ListingLink, type Observation, type Result, type Retailer,
 } from "./domain.ts";
 import { enrich, rank } from "./models.ts";
 import { indexedAmazonProduct, modelFromTitle, parseIdentity, parseProduct, type ProductPage } from "./parse.ts";
-import { catalogRead, fireRead, search, shopifyRead, tinyRead, within, type SearchHit } from "./providers.ts";
+import { catalogRead, fireRead, myntraWatchRead, search, shopifyRead, tinyRead, within, type SearchHit } from "./providers.ts";
 import { spidraRead } from "./spidra.ts";
 
 const timeLeft = (end: number) => end - Date.now();
@@ -44,16 +44,18 @@ function similarQuery(source: Identity) {
 }
 
 async function observe(url: string, cached: Cache, signal: AbortSignal, end: number, pin: string, retailer?: Retailer, size?: string | null) {
-  const key = "offer:v4:" + listingKey(url) + ":" + pin + ":" + (size ?? "");
+  const key = "offer:v5:" + listingKey(url) + ":" + pin + ":" + (size ?? "");
   const stored = await cached.get<Observation>(key);
   if (stored) return stored;
-  let page: ProductPage | null = await tinyRead(url, within(signal, 4100), retailer).catch(() => null);
+  let page: ProductPage | null = await (retailer === CASIO ? fireRead : tinyRead)(url, within(signal, 4100), retailer).catch(() => null);
   let observation = page ? parseProduct(page, size, pin) : null;
-  if ((retailer || !process.env.SPIDRA_API_KEY) && (!observation || !isComplete(observation.identity))
+  if (retailer !== CASIO && (retailer || !process.env.SPIDRA_API_KEY)
+    && (!observation || !isComplete(observation.identity) || (observation.identity.category === "watch" && observation.offer.price === null))
     && timeLeft(end) > 2600 && process.env.FIRECRAWL_API_KEY) {
     const fallback = await fireRead(url, within(signal, 2300), retailer).catch(() => null);
     const parsed = fallback ? parseProduct(fallback, size, pin) : null;
-    if (parsed && (!observation || isComplete(parsed.identity))) {
+    if (parsed && (!observation || (isComplete(parsed.identity)
+      && (observation.offer.price === null || parsed.offer.price !== null || !isComplete(observation.identity))))) {
       observation = parsed;
       page = fallback;
     }
@@ -65,7 +67,7 @@ async function observe(url: string, cached: Cache, signal: AbortSignal, end: num
   if (isComplete(observation.identity)) {
     await Promise.all([
       cached.set(key, observation, 120),
-      !retailer ? cached.set("identity:v4:" + listingKey(url), observation.identity, 86_400) : Promise.resolve(),
+      !retailer ? cached.set("identity:v5:" + listingKey(url), observation.identity, 86_400) : Promise.resolve(),
     ]);
   }
   return observation;
@@ -113,7 +115,18 @@ function exactSnippet(hit: SearchHit, model: string | null) {
     .test(normalized(hit.title + " " + hit.snippet));
 }
 
+function indexedWatch(hit: SearchHit) {
+  const path = URL.parse(hit.url)?.pathname ?? "";
+  const facts = productUrl(hit.url, CASIO) ? ["Brand: Casio", "Product Type: Watch"]
+    : /^\/watches\//i.test(path) && !/\b(?:guard|protector|replacement)\b/i.test(hit.title) ? ["Product Type: Watch"] : [];
+  return parseIdentity(hit.title, facts);
+}
+
 function conflictingTitle(hit: SearchHit, source: Identity) {
+  if (source.category === "watch") {
+    const candidate = indexedWatch(hit);
+    return candidate.category !== "watch" || compareIdentity(source, candidate) === "mismatch";
+  }
   if (source.modelName) {
     const candidate = parseIdentity(hit.title, []);
     candidate.colour ??= URL.parse(hit.url)?.pathname.match(/-(black|blue|green|red|gr[ae]y|white)(?=\/|$)/i)?.[1] ?? null;
@@ -127,6 +140,14 @@ function conflictingTitle(hit: SearchHit, source: Identity) {
 function modelListing(hit: SearchHit, source: Identity, retailer: Retailer): ListingLink | undefined {
   if (retailer.discovered) return;
   const title = hit.title.trim();
+  if (source.category === "watch") {
+    const candidate = indexedWatch(hit);
+    const match = compareIdentity(source, candidate);
+    if (match === "match" || (retailer === CASIO && candidate.model && source.model && match !== "mismatch")) {
+      return { title: title.slice(0, 200), url: hit.url };
+    }
+    return;
+  }
   const branded = !source.brand || (retailer === HAVELLS && normalized(source.brand) === "havells") || retailer === BOMBAY
     || exactSnippet({ ...hit, snippet: "" }, source.brand);
   const parts = new URL(hit.url).pathname.split("/");
@@ -145,6 +166,7 @@ async function similarOnFlipkart(source: Identity, hits: SearchHit[], cached: Ca
   const words = new Set(normalized(query).match(/[a-z]{4,}/g) ?? []);
   if (source.brand) for (const word of normalized(source.brand).split(" ")) words.delete(word);
   const candidates = collection([...more, ...hits], FLIPKART, new Set()).filter(hit => {
+    if (source.category === "watch" && (indexedWatch(hit).category !== "watch" || modelListing(hit, source, FLIPKART))) return false;
     if (exactSnippet({ ...hit, snippet: "" }, source.modelName ?? source.model ?? matchCode(source))) return false;
     const common = new Set((normalized(hit.title.split(/price in india| - buy/i)[0]).match(/[a-z]{4,}/g) ?? [])
       .filter(word => words.has(word)));
@@ -169,6 +191,8 @@ async function checkBatch(hits: SearchHit[], retailer: Retailer, source: Identit
     const catalog = retailer === HAVELLS || retailer === BLINKIT;
     const observation = await (retailer === BOAT || retailer === BOMBAY
       ? shopifyRead(hit.url, retailer, source, within(signal, 5000))
+      : retailer === MYNTRA && source.category === "watch" ? myntraWatchRead(hit.url, within(signal, 2500)).catch(() => null)
+        .then(found => found ?? observe(hit.url, cached, signal, end, pin, retailer, source.size))
       : catalog ? catalogRead(hit.url, retailer, within(signal, 2900)).catch(() => null)
         .then(found => found ?? observe(hit.url, cached, signal, end, pin, retailer, source.size))
       : observe(hit.url, cached, signal, end, pin, retailer, source.size)).catch(() => null);
@@ -182,7 +206,8 @@ async function checkBatch(hits: SearchHit[], retailer: Retailer, source: Identit
     if (match === "match") {
       const result = resultFor(retailer, observation, source);
       if (!best || (best.status === "unverified" && result.status !== "unverified")
-        || (result.status === "in_stock" && best.status !== "in_stock")) best = result;
+        || (result.status === "in_stock" && best.status !== "in_stock")
+        || (result.status === best.status && best.observation?.offer.price === null && observation.offer.price !== null)) best = result;
     }
   }));
   return { best, possible };
@@ -195,14 +220,16 @@ async function lookup(retailer: Retailer, source: Identity, cached: Cache, signa
   const searchSignal = within(signal, 4800);
   const seen = new Set<string>();
   const brandedExact = retailer === BOMBAY ? exact : [source.brand, exact].filter(Boolean).join(" ");
-  const branches = [brandedExact, alternate].map(query =>
+  const other = source.watchCode ? [source.brand, '"' + source.watchCode + '"'].filter(Boolean).join(" ") : alternate;
+  const branches = [brandedExact, other].map(query =>
     search("site:" + retailer.host + " " + query, searchSignal).then(hits => collection(hits, retailer, new Set())));
   const [a, b] = await Promise.allSettled(branches);
   const exactHits = a.status === "fulfilled" ? a.value : [];
   const alternateHits = b.status === "fulfilled" ? b.value : [];
   const all = collection([...exactHits.slice(0, 5), ...alternateHits.slice(0, 5)], retailer, seen);
   const hits = all.filter(hit => !conflictingTitle(hit, source))
-    .sort((left, right) => Number(exactSnippet(right, code)) - Number(exactSnippet(left, code)));
+    .sort((left, right) => Number(!!modelListing(right, source, retailer)) - Number(!!modelListing(left, source, retailer))
+      || Number(exactSnippet(right, code)) - Number(exactSnippet(left, code)));
   const lead = hits[0];
   let candidates = hits;
   const explicit = lead && exactSnippet(lead, code);
@@ -210,7 +237,7 @@ async function lookup(retailer: Retailer, source: Identity, cached: Cache, signa
   const alternatives = retailer === FLIPKART && !indexed
     ? similarOnFlipkart(source, all, cached, signal, end).catch(() => []) : Promise.resolve([]);
   const rankingBudget = timeLeft(end) - 3700;
-  if (!explicit && rankingBudget >= 900) candidates = await rank(source, hits, cached, within(signal, rankingBudget));
+  if (!explicit && !indexed && rankingBudget >= 900) candidates = await rank(source, hits, cached, within(signal, rankingBudget));
   const first = await checkBatch(candidates.slice(0, 2), retailer, source, cached, signal, end, pin);
   if (first.best) return first.best;
   if (indexed) return { ...unresolved, listing: indexed, reason: "Exact variant, live price and delivery are unverified." };
@@ -229,6 +256,7 @@ async function extras(source: Identity, primary: Retailer[], cached: Cache, sign
   const stores = new Set(primary.map(store => store.host));
   const brand = source.brand ?? "";
   const brandStore = normalized(brand) === "bombay shaving company" ? BOMBAY
+    : normalized(brand) === "casio" && source.category === "watch" ? CASIO
     : normalized(brand) === "boat" ? BOAT : normalized(brand) === "havells" ? HAVELLS : normalized(brand) === "samsung"
     ? EXTRA_STORES.find(store => store.host === "samsung.com") : undefined;
   const modelSlug = source.model && normalized(source.model).match(/^airdopes\s+[a-z0-9 ]+$/i)?.[0].replace(/ /g, "-");
@@ -243,8 +271,12 @@ async function extras(source: Identity, primary: Retailer[], cached: Cache, sign
     [exact, brand, "India"].filter(Boolean).join(" "),
     [title, "India"].filter(Boolean).join(" "),
   ]);
+  if (source.watchCode) openQueries.add([brand, '"' + source.watchCode + '"', "watch India"].join(" "));
   const branches = [...openQueries].map(query => search(query, scope, 30));
-  if (brandStore) branches.unshift(search("site:" + brandStore.host + " " + exact, scope));
+  if (brandStore) {
+    const brandQuery = brandStore === CASIO && source.watchCode ? '"' + source.watchCode + '" watch' : exact;
+    branches.unshift(search("site:" + brandStore.host + " " + brandQuery, scope));
+  }
   const preferred = brandStore === HAVELLS ? [HAVELLS, ZEPTO, BLINKIT]
     : brandStore ? [brandStore, BIGBASKET] : [BIGBASKET];
   if (brandStore === HAVELLS) {
@@ -312,14 +344,14 @@ async function fastAmazon(url: string, pin: string, cached: Cache, signal: Abort
   const source = await observe(url, cached, signal, end, pin)
     ?? (timeLeft(end) > 700 ? await amazonIndex(url, signal) : null);
   if (!source || source.evidence || isComplete(source.identity)) return source;
-  const known = await cached.get<Identity>("identity:v4:" + listingKey(url));
+  const known = await cached.get<Identity>("identity:v5:" + listingKey(url));
   if (known && compareIdentity(known, source.identity) !== "mismatch") source.identity = known;
   return source;
 }
 
 export async function compare(url: string, only: string | undefined, signal: AbortSignal, end: number, emit: Emit, pin = PIN) {
   const cached = cache(signal);
-  const key = "spidra:v2:" + listingKey(url) + ":" + pin;
+  const key = "spidra:v3:" + listingKey(url) + ":" + pin;
   const stored = process.env.SPIDRA_API_KEY ? await cached.get<Observation>(key) : undefined;
   const read = new AbortController();
   const scope = AbortSignal.any([signal, read.signal]);
@@ -328,13 +360,15 @@ export async function compare(url: string, only: string | undefined, signal: Abo
       if (observation) await cached.set(key, observation, 120);
       return observation;
     });
-  const quick = stored ? Promise.resolve(null) : fastAmazon(url, pin, cached, scope, end).catch(() => null);
+  const needsPagePrice = (observation: Observation) => observation.identity.category === "watch"
+    && observation.offer.price === null && observation.offer.pagePrice === undefined;
+  const quick = stored && !needsPagePrice(stored) ? Promise.resolve(null) : fastAmazon(url, pin, cached, scope, end).catch(() => null);
   const source = await Promise.race([live.then(item => item ?? quick), quick.then(item => item ?? live)]);
   if (!source) {
     emit({ type: "error", message: "Amazon returned a page without product details. Try the link again." });
     return;
   }
-  read.abort();
+  if (!needsPagePrice(source)) read.abort();
   const show = (observation: Observation, resetRetailers?: boolean) =>
     emit({ type: "source", observation, retailers: retailersFor(observation.identity.category), resetRetailers });
   const publish = (result: Result, observation: Observation) => {
@@ -362,7 +396,7 @@ export async function compare(url: string, only: string | undefined, signal: Abo
     emit({ type: "retailer", result });
   };
   show(source);
-  if (!process.env.SPIDRA_API_KEY || stored) {
+  if (!process.env.SPIDRA_API_KEY || (stored && !needsPagePrice(stored))) {
     await checkRetailers(source, only, cached, signal, end, pin, result => publish(result, source));
     return;
   }
@@ -381,7 +415,20 @@ export async function compare(url: string, only: string | undefined, signal: Abo
         ...result, status: "unverified", reason: "Retailer variant found. Checking the Amazon listing.",
       } });
     }) : null;
-  const verified = await live ?? source;
+  let verified = await live ?? source;
+  if (needsPagePrice(verified)) {
+    let page = verified === source ? await quick : source;
+    if (page?.offer.price == null && page?.offer.pagePrice === undefined && timeLeft(end) > 2500) {
+      const fallback = await fireRead(url, within(signal, 2300)).catch(() => null);
+      if (fallback) page = parseProduct(fallback, undefined, pin);
+    }
+    const pagePrice = page?.offer.price ?? page?.offer.pagePrice;
+    if (page && pagePrice !== undefined && page !== verified && compareIdentity(verified.identity, page.identity) === "match") {
+      verified = { ...verified, offer: { ...verified.offer, pagePrice, mrp: verified.offer.mrp ?? page.offer.mrp } };
+      await cached.set(key, verified, 120);
+    }
+  }
+  read.abort();
   const relation = compareIdentity(source.identity, verified.identity);
   const sameModel = source.identity.model && source.identity.model === verified.identity.model
     && source.identity.category === verified.identity.category
