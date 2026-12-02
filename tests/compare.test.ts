@@ -411,7 +411,7 @@ test("a blocked Amazon listing can show its indexed title without claiming a pri
   assert.equal(source?.evidence, "search_index");
   assert.equal(source?.offer.price, null);
   assert.equal(source?.offer.stock, "unknown");
-  assert.ok(events.some(event => event.type === "retailer" && event.result.status === "unverified"));
+  assert.ok(events.some(event => event.type === "retailer" && event.result.status === "not_listed" && !event.result.observation));
 });
 
 test("a home product can return an offer from a discovered retailer", async t => {
