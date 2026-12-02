@@ -1,0 +1,94 @@
+import { env } from "cloudflare:workers";
+import { z } from "zod";
+import { compare } from "../../../lib/compare.ts";
+import { amazonUrl, CROMA, DEADLINE_MS, FLIPKART, MYNTRA, type CompareEvent, type Retailer } from "../../../lib/domain.ts";
+
+const body = z.object({ url: z.string().max(2500), retailer: z.enum([FLIPKART.host, CROMA.host, MYNTRA.host]).optional() });
+const bindings = env as unknown as { COMPARE_LIMIT?: { limit(options: { key: string }): Promise<{ success: boolean }> } };
+
+async function readBody(request: Request) {
+  const reader = request.body?.getReader();
+  if (!reader) return null;
+  let count = 0;
+  let value = "";
+  const decoder = new TextDecoder();
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) return JSON.parse(value + decoder.decode()) as unknown;
+      count += chunk.value.byteLength;
+      if (count > 4096) return null;
+      value += decoder.decode(chunk.value, { stream: true });
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+export async function POST(request: Request) {
+  const end = Date.now() + DEADLINE_MS;
+  const origin = request.headers.get("origin");
+  if (origin && origin !== new URL(request.url).origin) return Response.json({ error: "Submit from the comparison page." }, { status: 403 });
+  const input = body.safeParse(await readBody(request).catch(() => null));
+  const url = input.success && amazonUrl(input.data.url);
+  if (!input.success || !url) return Response.json({ error: "Paste a full Amazon India product link." }, { status: 400 });
+  const client = request.headers.get("cf-connecting-ip");
+  if (bindings.COMPARE_LIMIT && client && !(await bindings.COMPARE_LIMIT.limit({ key: client })).success) {
+    return Response.json({ error: "Too many comparisons. Wait a minute and try again." }, { status: 429, headers: { "Retry-After": "60" } });
+  }
+  if ((!process.env.TINYFISH_API_KEY && !process.env.TAVILY_API_KEY)
+    || (!process.env.TINYFISH_API_KEY && !process.env.FIRECRAWL_API_KEY)) {
+    return Response.json({ error: "The comparison service needs its search and fetch credentials." }, { status: 503 });
+  }
+  const abort = new AbortController();
+  const signal = AbortSignal.any([request.signal, abort.signal]);
+  const encoder = new TextEncoder();
+  const requested = input.data.retailer;
+  let finish: () => void;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      let closed = false;
+      let retailers: Retailer[] = [];
+      const completed = new Set<string>();
+      const emit = (event: CompareEvent) => {
+        if (closed) return;
+        if (event.type === "source") retailers = event.retailers;
+        if (event.type === "retailer") completed.add(event.result.retailer.host);
+        controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+      };
+      finish = () => {
+        if (closed) return;
+        emit({ type: "done" });
+        closed = true;
+        clearTimeout(timer);
+        signal.removeEventListener("abort", finish);
+        controller.close();
+      };
+      const timer = setTimeout(() => {
+        if (retailers.length === 0) emit({ type: "error", message: "The Amazon product check timed out. Try again." });
+        for (const retailer of retailers) {
+          if ((!requested || requested === retailer.host) && !completed.has(retailer.host)) {
+            emit({ type: "retailer", result: { retailer, status: "unverified", reason: "The retailer check timed out. Try again." } });
+          }
+        }
+        finish();
+        abort.abort();
+      }, Math.max(0, end - Date.now()));
+      signal.addEventListener("abort", finish, { once: true });
+      if (signal.aborted) {
+        finish();
+        return;
+      }
+      void compare(url, requested, signal, end, emit).catch(() => {
+        emit({ type: "error", message: "Couldn’t complete the comparison. Try again." });
+      }).finally(finish);
+    },
+    cancel() {
+      abort.abort();
+    },
+  });
+  return new Response(stream, { headers: {
+    "Content-Type": "application/x-ndjson; charset=utf-8",
+    "Cache-Control": "no-store, no-transform",
+  } });
+}

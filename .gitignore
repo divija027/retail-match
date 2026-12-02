@@ -1,0 +1,17 @@
+node_modules
+.env*
+.next
+next-env.d.ts
+/dist/
+.vinext/
+.wrangler/
+
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+!.env.example
+*.tsbuildinfo
+.wrangler/
+dist/
+.neon
