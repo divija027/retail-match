@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { amazonUrl, compareIdentity, FLIPKART, productUrl, resultFor, type Identity } from "../lib/domain.ts";
-import { applyModelEvidence } from "../lib/models.ts";
+import { applyModelEvidence, rank } from "../lib/models.ts";
 import { parseProduct } from "../lib/parse.ts";
 
 const tv: Identity = {
@@ -105,4 +105,31 @@ test("selected fashion size must be verified before treating an offer as purchas
     checkedAt: "2026-12-02T08:00:00.000Z", checkedSize: "UK 9" };
   assert.equal(resultFor(FLIPKART, { url: "", identity: shoe, offer }, shoe).status, "unverified");
   assert.equal(resultFor(FLIPKART, { url: "", identity: shoe, offer: { ...offer, checkedSize: "UK 8" } }, shoe).status, "in_stock");
+});
+
+test("a Jev failure preserves the embedding shortlist order", async t => {
+  const original = { sarvam: process.env.SARVAM_API_KEY, typesafe: process.env.TYPESAFE_API_KEY, embeddings: process.env.EMBEDDINGS_ENABLED };
+  t.after(() => {
+    for (const [key, value] of [["SARVAM_API_KEY", original.sarvam], ["TYPESAFE_API_KEY", original.typesafe],
+      ["EMBEDDINGS_ENABLED", original.embeddings]] as const) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  process.env.SARVAM_API_KEY = "test-key";
+  process.env.TYPESAFE_API_KEY = "test-key";
+  process.env.EMBEDDINGS_ENABLED = "true";
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    throw new DOMException("Decision model timed out", "TimeoutError");
+  });
+  const hits = [
+    { title: "Samsung television one", snippet: "", url: "https://www.flipkart.com/tv/p/itm0001" },
+    { title: "Samsung television two", snippet: "", url: "https://www.flipkart.com/tv/p/itm0002" },
+  ];
+  const scored = await rank(tv, hits, {
+    get: async <T,>() => [0.32, 0.35] as T,
+    set: async () => {},
+  }, AbortSignal.timeout(3000));
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(scored[0].url, hits[1].url);
 });

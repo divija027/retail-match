@@ -29,7 +29,7 @@ pnpm build
 
 Set `DATABASE_URL` to a Neon connection string after applying [the cache schema](db/001_cache.sql). Live checks also work during a cache outage. Offer records expire after two minutes and source identity after a day. The database stores only parsed observations and ranking scores.
 
-Set `SARVAM_API_KEY` to enable evidence-checked extraction, using `gemma4` by default or `qwen38-27b` via `SARVAM_CHAT_MODEL`. Set `EMBEDDINGS_ENABLED=true` only when the Sarvam account has access to EmbeddingGemma 2. Set `TYPESAFE_API_KEY` to enable optional Jev reranking. Keep provider keys on the server.
+Set `SARVAM_API_KEY` to enable evidence-checked extraction, using `gemma4` by default or `qwen38-27b` via `SARVAM_CHAT_MODEL`. Set `EMBEDDINGS_ENABLED=true` only when the Sarvam account has access to EmbeddingGemma 2. Set `TYPESAFE_API_KEY` to enable optional Jev reranking. Keep provider keys on the server. On uncertain inputs, extraction has up to 2.4 seconds and ranking has up to 2.3 seconds when the overall deadline leaves room. A failed decision call keeps the available embedding order.
 
 ## Cloudflare Workers
 

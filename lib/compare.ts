@@ -38,7 +38,7 @@ async function observe(url: string, cached: Cache, signal: AbortSignal, end: num
     }
   }
   if (!observation || !page) return null;
-  if (!isComplete(observation.identity) && timeLeft(end) > 3500) {
+  if (!isComplete(observation.identity) && timeLeft(end) > (retailer ? 3500 : 5400)) {
     observation.identity = await enrich(observation.identity, page, signal);
   }
   if (isComplete(observation.identity)) {
@@ -106,7 +106,8 @@ async function lookup(retailer: Retailer, source: Identity, cached: Cache, signa
   if (!lead && (a.status === "rejected" || b.status === "rejected")) return unresolved;
   let candidates = hits;
   const explicit = lead && exactSnippet(lead, source.model);
-  if (!explicit && timeLeft(end) > 4700) candidates = await rank(source, hits, cached, signal);
+  const rankingBudget = timeLeft(end) - 3700;
+  if (!explicit && rankingBudget >= 900) candidates = await rank(source, hits, cached, within(signal, rankingBudget));
   const first = await checkBatch(candidates.slice(0, explicit ? 1 : 2), retailer, source, cached, signal, end);
   if (first.best) return first.best;
   const start = explicit ? 1 : 2;
