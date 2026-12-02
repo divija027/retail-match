@@ -153,6 +153,7 @@ export function productUrl(input: string, retailer: Retailer): string | null {
   if (retailer === ZEPTO && !/^\/pn\/[^/]+\/pvid\/[0-9a-f-]{36}\/?$/i.test(path)) return null;
   if (retailer === BLINKIT && !/^\/prn\/[^/]+\/prid\/\d+\/?$/i.test(path)) return null;
   if (path === "/" || /\/(?:search|reviews|editorial|blog)\b/i.test(path)) return null;
+  if ((retailer === FLIPKART || retailer === MYNTRA) && url.hostname === retailer.host) url.hostname = "www." + retailer.host;
   url.hash = "";
   for (const key of Array.from(url.searchParams.keys())) {
     if (/^(?:utm_.+|gclid|fbclid|srsltid|otracker1?|srno|iid|lid|marketplace|qH|fm|entryMethod|tgi)$/i.test(key)) url.searchParams.delete(key);

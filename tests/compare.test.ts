@@ -645,21 +645,22 @@ test("a Casio comparison finds the public model, keeps Amazon’s page price and
       asin: "B000GAYQJ0", url, marketplace: "amazon.in", title, brand: "Casio", modelNumber: "451252",
       availability: "Currently unavailable", deliverTo: "Mumbai 400001",
     } } });
-    if (endpoint.hostname === "www.myntra.com") return new Response("<script>window.__myx = " + JSON.stringify({ pdpData: {
-      id: 251023, name: "Casio Vintage Series A-158WA-1Q Grey Digital Dial Metal D011", brand: { name: "CASIO" },
-      price: { mrp: 1895, discounted: 1895 }, sizes: [{ label: "Onesize", available: true }],
-    } }) + "</script>");
+    if (endpoint.hostname === "www.myntra.com") return new Response(null, { status: 403 });
     const body = endpoint.host === "api.search.tinyfish.ai" ? {} : JSON.parse(init.body as string);
-    if (endpoint.pathname === "/v2/scrape") return body.url === casio ? Response.json({ data: { metadata: { url: casio, title: "A158WA-1 | CASIO INDIA" },
-      markdown: "# A158WA-1\n\nMRP ₹1,895\n\nIndian Product Code\n\nD011" + padded,
-    } }) : new Response(null, { status: 404 });
+    if (endpoint.pathname === "/v2/scrape") {
+      if (body.url === myntra) return Response.json({ data: { metadata: { url: myntra, title: "Casio Vintage A-158WA-1Q Watch D011" },
+        markdown: "# Casio Vintage A-158WA-1Q Watch D011\n\n**Selling Price** Rs. 1895\n\nADD TO BAG" + padded } });
+      if (body.url === flipkart && body.maxAge > 0) return Response.json({ data: { metadata: { url: flipkart, title: dial },
+        markdown: "# " + dial + "\n\n₹1,195\n\nBuy at ₹956\n\nStyle Code: D011" + padded } });
+      if (body.url === casio) return Response.json({ data: { metadata: { url: casio, title: "A158WA-1 | CASIO INDIA" },
+        markdown: "# A158WA-1\n\nMRP ₹1,895\n\nIndian Product Code\n\nD011" + padded } });
+      return new Response(null, { status: 404 });
+    }
     if (endpoint.host === "api.fetch.tinyfish.ai") {
       const [asked] = body.urls;
       fetched.push(asked);
       if (asked === url) return Response.json({ results: [{ url, title: "Casio Vintage A-158WA-1Q Digital Watch",
         text: "Items you recently viewed\n₹299\n\n# " + title + "\n\n₹1,893.00\n\nM.R.P.: ₹1,895.00\n\nModel Number: 451252" + padded }] });
-      if (asked === flipkart) return Response.json({ results: [{ url: flipkart, title: dial,
-        text: "# " + dial + "\n\n₹1,195\n\nBuy at ₹956\n\nStyle Code: D011" + padded }] });
       return Response.json({ results: [] });
     }
     if (endpoint.host === "api.search.tinyfish.ai") return Response.json({ results: [] });
@@ -667,7 +668,7 @@ test("a Casio comparison finds the public model, keeps Amazon’s page price and
     assert.equal(location, "India");
     queries.push(query);
     const web = query.startsWith("site:flipkart.com") ? [
-      { url: accessory, title: "Screen Guard for Casio A-158WA-1Q Digital Watch D011" }, { url: flipkart, title: dial },
+      { url: accessory, title: "Screen Guard for Casio A-158WA-1Q Digital Watch D011" }, { url: flipkart.replace("www.", ""), title: dial },
     ] : query.startsWith("site:myntra.com") ? [{ url: myntra, title: "Buy Casio Vintage Series A 158WA 1Q Grey Digital Dial Metal D011 - Accessories for Men" }]
       : [{ url: casio, title: "A158WA-1 | CASIO INDIA" }];
     return Response.json({ success: true, data: { web } });
@@ -685,6 +686,7 @@ test("a Casio comparison finds the public model, keeps Amazon’s page price and
   const results = events.filter(e => e.type === "retailer").map(e => e.result);
   assert.equal(results.filter(result => result.retailer.host === "flipkart.com").at(-1)?.observation?.offer.price, 119500);
   assert.equal(results.filter(result => result.retailer.host === "myntra.com").at(-1)?.observation?.offer.price, 189500);
+  assert.equal(results.filter(result => result.retailer.host === "myntra.com").at(-1)?.observation?.offer.stock, "in_stock");
   const official = results.filter(result => result.retailer.host === "casio.com").at(-1)?.observation?.offer;
   assert.equal(official?.price, null);
   assert.equal(official?.mrp, 189500);

@@ -125,12 +125,12 @@ export async function tinyRead(url: string, signal: AbortSignal, retailer?: Reta
   return { url, title: item.title ?? "", text: item.text };
 }
 
-export async function fireRead(url: string, signal: AbortSignal, retailer?: Retailer): Promise<ProductPage | null> {
+export async function fireRead(url: string, signal: AbortSignal, retailer?: Retailer, maxAge = retailer === CASIO ? 86_400_000 : 0): Promise<ProductPage | null> {
   const token = process.env.FIRECRAWL_API_KEY;
   if (!token) return null;
   const response = await fetch("https://api.firecrawl.dev/v2/scrape", {
     method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-    body: JSON.stringify({ url, formats: ["markdown"], onlyMainContent: true, location: { country: "IN", languages: ["en-IN"] }, maxAge: retailer === CASIO ? 86_400_000 : 0 }),
+    body: JSON.stringify({ url, formats: ["markdown"], onlyMainContent: true, location: { country: "IN", languages: ["en-IN"] }, maxAge }),
     signal,
   });
   const result = firePage.parse(await data(response)).data;

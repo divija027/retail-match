@@ -18,7 +18,7 @@ Every Amazon India product category can enter the comparison. Firecrawl searches
 
 Spidra requests the Amazon listing and applies the checked PIN. An exact-ASIN search result can provide the initial name and start discovery while the live offer loads. Retailer results based on that early information are provisional until the Amazon variant is confirmed. If Spidra adds the variant SKU, the app can recheck the official Bombay Shaving Company store with that SKU. Retailers that only expose public, unscoped stock data can show an observed price or stock signal with delivery still unverified.
 
-Watch discovery searches both the manufacturer model and the local product code when available. It checks Myntra’s public product data for a listed price and stock. The Casio India catalogue can show an MRP. When Amazon has no live watch price, the app can show a separately labelled price from the matching Amazon product page. MRP and page prices are excluded from delivered-price comparisons.
+Watch discovery searches both the manufacturer model and the local product code when available. It reads Myntra’s public product data and can use Firecrawl’s India-localized page reads for Myntra and Flipkart. The Casio India catalogue can show an MRP. When Amazon has no live watch price, the app can show a separately labelled price from the matching Amazon product page. MRP and page prices are excluded from delivered-price comparisons.
 
 ## Run locally
 

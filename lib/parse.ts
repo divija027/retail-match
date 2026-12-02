@@ -1,4 +1,4 @@
-import { amazonUrl, CASIO, normalized, PIN, productUrl, watchModelKey, type Category, type Identity, type Observation } from "./domain.ts";
+import { amazonUrl, CASIO, MYNTRA, normalized, PIN, productUrl, watchModelKey, type Category, type Identity, type Observation } from "./domain.ts";
 
 export type ProductPage = { url: string; title: string; text: string };
 const unavailablePage = /^(?:amazon\.in|site maintenance|just a moment|sorry! something went wrong|page not found|access denied|robot check)$/i;
@@ -186,12 +186,14 @@ export function parseProduct(page: ProductPage, selectedSize?: string | null, pi
   const lines = text.split(/\r?\n/).map(clean).filter(Boolean).slice(0, 900);
   const amazon = !!amazonUrl(page.url);
   const casio = !!productUrl(page.url, CASIO);
+  const myntra = !!productUrl(page.url, MYNTRA);
   const title = productName(page.title);
   const titleModel = amazon ? modelFromTitle(title, categoryOf(title)) : null;
   const heading = titleModel && categoryOf(title) === "watch" ? text.match(/^# +(.{14,360})$/m)?.[1]?.trim() : null;
   const headingModel = heading && modelFromTitle(heading, "watch");
   const name = heading && headingModel && titleModel && watchModelKey(headingModel) === watchModelKey(titleModel) ? heading : title;
-  const identity = parseIdentity(name, casio ? ["Brand: Casio", "Product Type: Watch", ...lines] : lines);
+  const identity = parseIdentity(name, casio ? ["Brand: Casio", "Product Type: Watch", ...lines]
+    : myntra && URL.parse(page.url)?.pathname.startsWith("/watches/") ? ["Product Type: Watch", ...lines] : lines);
   const close = lines.findIndex(line => {
     const a = name.toLowerCase().replace(/^buy\s+/, "");
     const v = line.toLowerCase().replace(/^buy\s+/, "");
@@ -218,7 +220,8 @@ export function parseProduct(page: ProductPage, selectedSize?: string | null, pi
   const sizeVerified = size ? identity.size?.toLowerCase() === size.toLowerCase()
     : identity.category !== "sneakers" && identity.category !== "apparel";
   const soldOut = sizeVerified && /^(?:currently unavailable\.?|out of stock\.?|sold out\.?|this product is currently sold out\.?|notify me when the product is available\.?)$/im.test(stockText);
-  const inStock = sizeVerified && /^in stock\.?$/im.test(stockText);
+  const inStock = sizeVerified && (/^in stock\.?$/im.test(stockText)
+    || (myntra && identity.category === "watch" && price && /^add to bag$/im.test(stockText)));
   const restricted = pinVerified && /(?:does not deliver|cannot be (?:shipped|delivered)|not deliverable|delivery unavailable)/i.test(scoped);
   const deliverable = pinVerified && !restricted && /(?:free(?: scheduled)? delivery|delivery by|deliver(?:s|ed) by|get it by|arrives by)/i.test(scoped);
   return {

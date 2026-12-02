@@ -43,16 +43,18 @@ function similarQuery(source: Identity) {
   return title.trim().slice(0, 90);
 }
 
-async function observe(url: string, cached: Cache, signal: AbortSignal, end: number, pin: string, retailer?: Retailer, size?: string | null) {
-  const key = "offer:v5:" + listingKey(url) + ":" + pin + ":" + (size ?? "");
+async function observe(url: string, cached: Cache, signal: AbortSignal, end: number, pin: string, retailer?: Retailer, size?: string | null, watchPage = false) {
+  const key = "offer:v6:" + listingKey(url) + ":" + pin + ":" + (size ?? "");
   const stored = await cached.get<Observation>(key);
   if (stored) return stored;
-  let page: ProductPage | null = await (retailer === CASIO ? fireRead : tinyRead)(url, within(signal, 4100), retailer).catch(() => null);
+  const fireFirst = retailer === CASIO || (watchPage && !!process.env.FIRECRAWL_API_KEY);
+  let page: ProductPage | null = await (fireFirst ? fireRead(url, within(signal, 4800), retailer, watchPage ? 120_000 : undefined)
+    : tinyRead(url, within(signal, 4100), retailer)).catch(() => null);
   let observation = page ? parseProduct(page, size, pin) : null;
   if (retailer !== CASIO && (retailer || !process.env.SPIDRA_API_KEY)
     && (!observation || !isComplete(observation.identity) || (observation.identity.category === "watch" && observation.offer.price === null))
     && timeLeft(end) > 2600 && process.env.FIRECRAWL_API_KEY) {
-    const fallback = await fireRead(url, within(signal, 2300), retailer).catch(() => null);
+    const fallback = await (fireFirst ? tinyRead : fireRead)(url, within(signal, fireFirst ? 2600 : 2300), retailer).catch(() => null);
     const parsed = fallback ? parseProduct(fallback, size, pin) : null;
     if (parsed && (!observation || (isComplete(parsed.identity)
       && (observation.offer.price === null || parsed.offer.price !== null || !isComplete(observation.identity))))) {
@@ -189,13 +191,14 @@ async function checkBatch(hits: SearchHit[], retailer: Retailer, source: Identit
   let possible: Result | undefined;
   await Promise.all(hits.map(async hit => {
     const catalog = retailer === HAVELLS || retailer === BLINKIT;
+    const watchPage = source.category === "watch" && (retailer === MYNTRA || retailer === FLIPKART);
+    const read = () => observe(hit.url, cached, signal, end, pin, retailer, source.size, watchPage);
     const observation = await (retailer === BOAT || retailer === BOMBAY
       ? shopifyRead(hit.url, retailer, source, within(signal, 5000))
-      : retailer === MYNTRA && source.category === "watch" ? myntraWatchRead(hit.url, within(signal, 2500)).catch(() => null)
-        .then(found => found ?? observe(hit.url, cached, signal, end, pin, retailer, source.size))
+      : watchPage && retailer === MYNTRA ? myntraWatchRead(hit.url, within(signal, 1600)).catch(() => null).then(found => found ?? read())
       : catalog ? catalogRead(hit.url, retailer, within(signal, 2900)).catch(() => null)
-        .then(found => found ?? observe(hit.url, cached, signal, end, pin, retailer, source.size))
-      : observe(hit.url, cached, signal, end, pin, retailer, source.size)).catch(() => null);
+        .then(found => found ?? read())
+      : read()).catch(() => null);
     if (!observation || (retailer.discovered && (observation.offer.price === null || observation.offer.stock === "unknown"))) return;
     const match = compareIdentity(source, observation.identity);
     if (match === "unknown") {
