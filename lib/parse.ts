@@ -1,4 +1,4 @@
-import { PIN, type Category, type Identity, type Observation } from "./domain.ts";
+import { normalized, PIN, type Category, type Identity, type Observation } from "./domain.ts";
 
 export type ProductPage = { url: string; title: string; text: string };
 const unavailablePage = /^(?:amazon\.in|site maintenance|just a moment|sorry! something went wrong|page not found|access denied|robot check)$/i;
@@ -41,10 +41,12 @@ export function modelFromTitle(name: string, category: Category | null): string 
   if (category === "tv") return name.match(/\b(?:[A-Z]{2}\d{2}[A-Z][A-Z0-9]{3,}|(?:K|KD|XR|KDL)-\d{2}[A-Z0-9]{3,}|\d{2}[A-Z]{1,3}\d[A-Z0-9-]{1,})\b/i)?.[0] ?? null;
   if (category === "phone") return name.match(/\b(?:iPhone\s+(?:\d+[a-z]?|SE)(?:\s+(?:Pro Max|Pro|Plus|mini|Air))?|(?:Google\s+)?Pixel\s+\d+[a-z]?(?:\s+(?:Pro XL|Pro|Fold))?|(?:Samsung\s+)?Galaxy\s+[A-Z]\d+[a-z]?(?:\s+(?:FE|Ultra|Plus)|\+)?)(?=\s|[,|()-]|$)/i)?.[0]?.replace(/^(?:Google|Samsung)\s+/i, "") ?? null;
   if (category === "sneakers" || category === "apparel") return name.match(/\b[A-Z]{2}\d{4}-\d{3}\b/)?.[0] ?? null;
-  return null;
+  return /^(?:buy\s+)?boAt\b/i.test(name)
+    ? name.match(/\bAirdopes\s+(?:(?:Plus|Ultra|Pro|Supreme)\s+)?\d{3,4}[A-Z]?(?:\s+(?:ANC|Pro|Elite))?\b/i)?.[0] ?? null
+    : null;
 }
 
-function readSize(value: string | null): string | null {
+export function readSize(value: string | null): string | null {
   const match = value?.match(/^(?:(?:UK|US|EU|IND)\s*)?(?:\d{1,2}(?:\.5)?|XS|S|M|L|XL|XXL|XXXL)(?:\s*(?:UK|US|EU|IND))?$/i);
   return match?.[0] ?? null;
 }
@@ -119,13 +121,15 @@ function generalVariants(name: string, lines: string[]) {
   return variants;
 }
 
-function parseIdentity(name: string, lines: string[]): Identity {
+export function parseIdentity(name: string, lines: string[]): Identity {
   const category = categoryOf(name) ?? categoryOf(extractFact(lines, ["Category", "Product Type"]) ?? "");
-  const modelLabels = ["Item model number", "Model Number", "Model No.", "Manufacturer Part Number", "MPN", "Style Code", "Style Number", "Article Number"];
-  const model = category === "phone" ? modelFromTitle(name, category) ?? modelFact(extractFact(lines, ["Model Name", ...modelLabels]))
-    : modelFact(extractFact(lines, modelLabels)) ?? modelFromTitle(name, category)
-      ?? (!category ? modelFact(extractFact(lines, ["Model Name"])) : null);
   const brand = extractFact(lines, ["Brand", "Brand Name"]) ?? name.match(brands)?.[1] ?? null;
+  const modelLabels = ["Item model number", "Model Number", "Model No.", "Manufacturer Part Number", "MPN", "Style Code", "Style Number", "Article Number"];
+  const fromTitle = modelFromTitle(name, category);
+  const model = category === "phone" ? fromTitle ?? modelFact(extractFact(lines, ["Model Name", ...modelLabels]))
+    : !category && fromTitle ? fromTitle
+    : modelFact(extractFact(lines, modelLabels)) ?? fromTitle
+      ?? (!category ? modelFact(extractFact(lines, ["Model Name"])) : null);
   const memory = name.match(/\b(\d{1,2})\s*(?:GB)?\s*\+\s*(\d{2,4})\s*GB\b/i);
   return {
     name, category, brand, model,
@@ -134,7 +138,9 @@ function parseIdentity(name: string, lines: string[]): Identity {
       ?? gb(name.match(/\b\d{1,2}\s*GB\s*(?=RAM\b)/i)?.[0] ?? null) ?? (memory ? Number(memory[1]) : null) : null,
     storage: category === "phone" ? gb(extractFact(lines, ["Internal Storage", "Memory Storage Capacity", "Storage Capacity", "Storage", "ROM"]))
       ?? (memory ? Number(memory[2]) : gb(name.match(/\b\d{2,4}\s*GB\b|\b\d\s*TB\b/i)?.[0] ?? null)) : null,
-    colour: extractFact(lines, ["Colour", "Color", "Brand Color", "Brand Colour", "Colourway", "Colorway"]),
+    colour: extractFact(lines, ["Colour", "Color", "Brand Color", "Brand Colour", "Colourway", "Colorway", "Choose your color", "Choose your colour"])
+      ?? (!category && brand && normalized(brand) === "boat"
+        ? name.match(/\(([\w ]*\b(?:black|white|green|blue|pink|grey|gray|red|purple|brown|beige))\)\s*$/i)?.[1] ?? null : null),
     size: readSize(extractFact(lines, ["Selected Size", "Size"])),
     ...(!category && { productCode: standardProductCode(lines), variants: generalVariants(name, lines) }),
   };
@@ -149,7 +155,7 @@ export function indexedAmazonProduct(url: string, title: string): Observation | 
   };
 }
 
-export function parseProduct(page: ProductPage, selectedSize?: string | null): Observation | null {
+export function parseProduct(page: ProductPage, selectedSize?: string | null, pin = PIN): Observation | null {
   if (!page.title.trim() || unavailablePage.test(page.title.trim()) || page.text.length < 170) return null;
   const text = page.text.replace(/\\([_*|])/g, "$1");
   const lines = text.split(/\r?\n/).map(clean).filter(Boolean).slice(0, 900);
@@ -169,7 +175,7 @@ export function parseProduct(page: ProductPage, selectedSize?: string | null): O
     ?.match(new RegExp("^₹\\s*" + rupees))?.[1];
   const fee = purchaseText.match(new RegExp("\\+?₹\\s*" + rupees + "\\s+(?:Protect Promise Fee|Platform Fee)", "i"))?.[1];
   const price = buyBox ?? explicit ?? plain;
-  const pinLine = general.findIndex(line => new RegExp("(?:Deliver(?:ing|y)?\\s+(?:to|at)|PIN(?:CODE)?\\s*:)\\s*.{0,36}\\b" + PIN + "\\b", "i").test(line));
+  const pinLine = general.findIndex(line => new RegExp("(?:Deliver(?:ing|y)?\\s+(?:to|at)|PIN(?:CODE)?\\s*:)\\s*.{0,36}\\b" + pin + "\\b", "i").test(line));
   const scoped = general.slice(Math.max(0, pinLine - 5), pinLine + 13)
     .filter(line => !/exchange|installation|bank offer/i.test(line)).join("\n");
   const pinVerified = pinLine >= 0;

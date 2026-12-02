@@ -1,5 +1,7 @@
 export const PIN = "400001";
+export const PIN_FORMAT = /^[1-9]\d{5}$/;
 export const DEADLINE_MS = 12_000;
+export const AMAZON_READ_MS = 24_000;
 export const AMAZON_LINK_ERROR = "Paste exactly one Amazon India product link.";
 
 export type Category = "tv" | "phone" | "sneakers" | "apparel";
@@ -34,6 +36,7 @@ export type Retailer = { host: string; name: string };
 export const FLIPKART = { host: "flipkart.com", name: "Flipkart" };
 export const CROMA = { host: "croma.com", name: "Croma" };
 export const MYNTRA = { host: "myntra.com", name: "Myntra" };
+export const BOAT = { host: "boat-lifestyle.com", name: "boAt" };
 export const EXTRA_STORES: Retailer[] = [
   CROMA, MYNTRA,
   { host: "reliancedigital.in", name: "Reliance Digital" },
@@ -41,7 +44,7 @@ export const EXTRA_STORES: Retailer[] = [
   { host: "jiomart.com", name: "JioMart" },
   { host: "samsung.com", name: "Samsung" },
   { host: "sathya.store", name: "Sathya" },
-  { host: "boat-lifestyle.com", name: "boAt" },
+  BOAT,
   { host: "ajio.com", name: "AJIO" },
   { host: "nykaa.com", name: "Nykaa" },
   { host: "bigbasket.com", name: "BigBasket" },
@@ -57,7 +60,7 @@ export type Result = {
   extra?: boolean;
 };
 export type CompareEvent =
-  | { type: "source"; observation: Observation; retailers: Retailer[] }
+  | { type: "source"; observation: Observation; retailers: Retailer[]; resetRetailers?: boolean }
   | { type: "retailer"; result: Result }
   | { type: "error"; message: string }
   | { type: "done" };
@@ -121,6 +124,7 @@ export function listingKey(input: string) {
   const url = new URL(input);
   const host = url.hostname.replace(/^(?:\d+\.)?www\./, "");
   if (host === "flipkart.com") return host + ":" + (url.searchParams.get("pid") ?? url.pathname.match(/\/p\/(itm[a-z0-9]+)/i)?.[1]);
+  if (host === BOAT.host) return host + url.pathname.replace(/\/$/, "");
   return host + url.pathname + url.search;
 }
 
@@ -142,8 +146,11 @@ function compareGeneral(source: Identity, target: Identity) {
   const left = source.variants ?? {};
   const right = target.variants ?? {};
   for (const key of Object.keys({ ...left, ...right })) {
-    if (!left[key] || !right[key]) missingVariant = true;
-    else if (left[key] !== right[key]) return "mismatch";
+    const a = left[key] ?? (key === "pack" ? "1" : undefined);
+    const b = right[key] ?? (key === "pack" ? "1" : undefined);
+    if (a === b) continue;
+    if (left[key] && right[key]) return "mismatch";
+    missingVariant = true;
   }
   if (sameCode) return "match";
   if (missingVariant || target.category) return "unknown";

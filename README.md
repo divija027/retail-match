@@ -1,6 +1,6 @@
 # Retail Match
 
-Paste an Amazon India product link to look for the same product on other Indian stores. The app streams retailer results as each check finishes and stops unresolved work after about 12 seconds.
+Paste an Amazon India product link to look for the same product on other Indian stores. Retailer checks stop after about 12 seconds. Spidra’s Amazon check runs alongside retailer discovery and can finish later.
 
 ## How it works
 
@@ -13,11 +13,13 @@ Think of it like looking for the same toy in two shops. First, we read the name 
 | Sneakers and apparel | Flipkart, Myntra | Brand, model or style code, colour |
 | Other products | Flipkart | Matching barcode or ISBN, or brand and manufacturer model with matching variant details |
 
-Every Amazon India product category can enter the comparison. India-localized search can add up to two relevant listings from supported stores, including Bookswagon, Nykaa and BigBasket. Fashion availability follows the Amazon-selected size when available. Stock and delivery to Mumbai `400001` are separate. The app shows observed prices and known fees. If Amazon blocks the product page, a search result for the same ASIN can show the name with price, stock and matches unverified.
+Every Amazon India product category can enter the comparison. India-localized search can add up to two relevant listings from supported stores. It also checks known brand domains directly and reads the selected boAt variant from the official storefront. Fashion availability follows the Amazon-selected size when available. Stock and delivery are separate. The app checks the optional delivery PIN and defaults to Mumbai `400001`. **Use my location** prompts for permission and sends approximate coordinates from the browser to BigDataCloud to suggest an editable PIN. The comparison API receives the PIN, and offer cache entries are scoped to it.
+
+Spidra requests the Amazon listing and applies the checked PIN. An exact-ASIN search result can provide the initial name and start discovery while the live offer loads. Retailer results based on that early information are provisional until the Amazon variant is confirmed. Retailers that only expose public, unscoped stock data can show an observed price or stock signal with delivery still unverified.
 
 ## Run locally
 
-Use Node.js 22 or newer and pnpm. Copy `.env.example` to `.dev.vars` and set `TINYFISH_API_KEY`. TinyFish supplies India-localized discovery and product-page reads. A `SERPER_API_KEY` enables Google results for broader retailer discovery. When it is absent, external discovery uses the configured India-localized search provider.
+Use Node.js 22 or newer and pnpm. Copy `.env.example` to `.dev.vars` and set `SPIDRA_API_KEY` for Amazon and `TINYFISH_API_KEY` for India-localized discovery and other retailer page reads. A `SERPER_API_KEY` enables Google results for broader retailer discovery. When it is absent, external discovery uses the configured India-localized search provider.
 
 ```sh
 pnpm install
@@ -26,6 +28,7 @@ pnpm check-types
 pnpm lint
 pnpm test:run
 pnpm build
+pnpm exec wrangler secret put SPIDRA_API_KEY --name retail-match
 ```
 
 Set `DATABASE_URL` to a Neon connection string after applying [the cache schema](db/001_cache.sql). Live checks also work during a cache outage. Offer records expire after two minutes and source identity after a day. The database stores only parsed observations and ranking scores.

@@ -138,8 +138,6 @@ async function decisionScores(identity: Identity, candidates: SearchHit[], signa
 
 export async function rank(identity: Identity, hits: SearchHit[], cached: Cache, signal: AbortSignal): Promise<SearchHit[]> {
   if (hits.length < 2) return hits;
-  const first = hits[0];
-  if (identity.model && echo(first.title + " " + first.snippet).includes(echo(identity.model))) return hits;
   const budget = within(signal, 2300);
   const query = [identity.brand, identity.name, identity.model].filter(Boolean).join(" ");
   const scores = await embeddingScores(query, hits, cached, within(budget, 1300)).catch(() => null);

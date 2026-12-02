@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { amazonShortUrl, amazonUrl, listingKey, matchesHost, productUrl, type Retailer } from "./domain.ts";
-import type { ProductPage } from "./parse.ts";
+import { amazonShortUrl, amazonUrl, BOAT, listingKey, matchesHost, normalized, productUrl, type Identity, type Observation, type Retailer } from "./domain.ts";
+import { parseIdentity, type ProductPage } from "./parse.ts";
 
 const searchHit = z.object({ url: z.string().max(2000), title: z.string().default(""), snippet: z.string().default("") });
 export type SearchHit = z.infer<typeof searchHit>;
@@ -106,4 +106,41 @@ export async function fireRead(url: string, signal: AbortSignal, retailer?: Reta
   if ((result.metadata.statusCode && result.metadata.statusCode >= 400)
     || !result.metadata.url || !validReturnedUrl(url, result.metadata.url, retailer)) return null;
   return { url, title: result.metadata.title ?? "", text: result.markdown };
+}
+
+export async function boatRead(input: string, source: Identity, signal: AbortSignal): Promise<Observation | null> {
+  const canonical = productUrl(input, BOAT);
+  if (!canonical || (!source.colour && !source.productCode)) return null;
+  const url = new URL(new URL(canonical).pathname.replace(/\/$/, ""), "https://www.boat-lifestyle.com");
+  const ajax = new URL(url);
+  ajax.pathname += ".js";
+  ajax.search = "?country=IN&currency=INR";
+  const res = await fetch(ajax, { headers: { "Accept-Language": "en-IN" }, redirect: "error", signal });
+  if (!res.ok) return null;
+  const product = z.object({
+    title: z.string().max(500),
+    options: z.array(z.object({ name: z.string(), position: z.number().int().min(1).max(3) })).max(3),
+    variants: z.array(z.object({
+      id: z.number().int().positive(), options: z.array(z.string().max(160)).max(3),
+      barcode: z.string().max(30).nullish(), price: z.number().int().nonnegative(), available: z.boolean(),
+    })).max(250),
+  }).parse(await res.json());
+  const option = product.options.find(value => /^colou?r$/i.test(value.name));
+  const matches = product.variants.filter(variant => {
+    const colour = option && variant.options[option.position - 1];
+    return (variant.barcode && source.productCode === variant.barcode.padStart(14, "0"))
+      || (source.colour && colour && normalized(source.colour) === normalized(colour));
+  });
+  if (matches.length !== 1) return null;
+  const [variant] = matches;
+  const colour = option && variant.options[option.position - 1];
+  const facts = ["Brand: boAt", ...(colour ? ["Colour: " + colour] : []), ...(variant.barcode ? ["GTIN: " + variant.barcode] : [])];
+  url.searchParams.set("variant", String(variant.id));
+  return {
+    url: url.toString(), identity: parseIdentity(product.title, facts),
+    offer: {
+      price: variant.price, fee: null, stock: variant.available ? "in_stock" : "out_of_stock",
+      delivery: "unknown", checkedSize: null, checkedAt: new Date().toISOString(),
+    },
+  };
 }

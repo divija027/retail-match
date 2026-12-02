@@ -1,10 +1,11 @@
 import { env } from "cloudflare:workers";
 import { z } from "zod";
 import { compare } from "../../../lib/compare.ts";
-import { AMAZON_LINK_ERROR, amazonShortUrl, amazonUrl, CROMA, DEADLINE_MS, FLIPKART, MYNTRA, type CompareEvent, type Retailer } from "../../../lib/domain.ts";
+import { AMAZON_LINK_ERROR, AMAZON_READ_MS, amazonShortUrl, amazonUrl, CROMA, DEADLINE_MS, FLIPKART, MYNTRA, PIN, PIN_FORMAT, type CompareEvent, type Retailer } from "../../../lib/domain.ts";
 import { resolveAmazonLink, within } from "../../../lib/providers.ts";
 
-const body = z.strictObject({ url: z.string().max(2500), retailer: z.enum([FLIPKART.host, CROMA.host, MYNTRA.host]).optional() });
+const body = z.strictObject({ url: z.string().max(2500), retailer: z.enum([FLIPKART.host, CROMA.host, MYNTRA.host]).optional(),
+  pin: z.string().max(32).optional() });
 const bindings = env as unknown as { COMPARE_LIMIT?: { limit(options: { key: string }): Promise<{ success: boolean }> } };
 
 async function readBody(request: Request) {
@@ -27,13 +28,15 @@ async function readBody(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const end = Date.now() + DEADLINE_MS;
+  const end = Date.now() + DEADLINE_MS + (process.env.SPIDRA_API_KEY ? AMAZON_READ_MS : 0);
   const origin = request.headers.get("origin");
   if (origin && origin !== new URL(request.url).origin) return Response.json({ error: "Submit from the comparison page." }, { status: 403 });
   const contentType = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
   if (contentType !== "application/json") return Response.json({ error: "Send the link as JSON." }, { status: 415 });
   const input = body.safeParse(await readBody(request).catch(() => null));
   if (!input.success) return Response.json({ error: AMAZON_LINK_ERROR }, { status: 400 });
+  const pin = input.data.pin?.trim() || PIN;
+  if (!PIN_FORMAT.test(pin)) return Response.json({ error: "Enter a valid 6-digit Indian PIN." }, { status: 400 });
   const direct = amazonUrl(input.data.url);
   const short = direct ? null : amazonShortUrl(input.data.url);
   if (!direct && !short) return Response.json({ error: AMAZON_LINK_ERROR }, { status: 400 });
@@ -59,7 +62,10 @@ export async function POST(request: Request) {
       const completed = new Set<string>();
       const emit = (event: CompareEvent) => {
         if (closed) return;
-        if (event.type === "source") retailers = event.retailers;
+        if (event.type === "source") {
+          retailers = event.retailers;
+          if (event.resetRetailers) completed.clear();
+        }
         if (event.type === "retailer") completed.add(event.result.retailer.host);
         controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
       };
@@ -86,7 +92,7 @@ export async function POST(request: Request) {
         finish();
         return;
       }
-      void compare(url, requested, signal, end, emit).catch(() => {
+      void compare(url, requested, signal, end, emit, pin).catch(() => {
         emit({ type: "error", message: "Couldn’t complete the comparison. Try again." });
       }).finally(finish);
     },

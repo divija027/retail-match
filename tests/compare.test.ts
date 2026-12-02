@@ -5,6 +5,7 @@ import { applyModelEvidence, rank } from "../lib/models.ts";
 import { categoryOf, parseProduct } from "../lib/parse.ts";
 import { compare } from "../lib/compare.ts";
 import { resolveAmazonLink } from "../lib/providers.ts";
+import { parseSpidra } from "../lib/spidra.ts";
 
 const tv: Identity = {
   name: "Samsung 43 inch Smart TV", category: "tv", brand: "Samsung", model: "UA43F5650FUXXL",
@@ -105,6 +106,8 @@ Screen Size: 43 Inches
   assert.equal(resultFor(FLIPKART, observed, tv).status, "in_stock");
   const stale = parseProduct({ title, text: text.replace("400001", "500001"), url: observed.url })!;
   assert.equal(stale.offer.delivery, "unknown");
+  const custom = parseProduct({ title, text: text.replace("400001", "500001"), url: observed.url }, undefined, "500001")!;
+  assert.equal(custom.offer.delivery, "deliverable");
 });
 
 test("Croma headings and values form facts but generic delivery leaves PIN unknown", () => {
@@ -213,6 +216,106 @@ test("general products require evidence of the selected variant", () => {
   assert.equal(categoryOf("Samsung 43-inch Smart TV 2026 Voice Assistance Remote Control"), "tv");
 });
 
+test("boAt titles identify the marketed model and distinguish neighboring numbers and colours", () => {
+  const source = parseProduct({
+    url: "https://www.amazon.in/dp/B0GXBG2MNF?th=1",
+    title: "boAt 2026 Launch Airdopes Plus 222 with Spatial Audio (Carbon Black)",
+    text: "Product information for Carbon Black.\nModel Number: PP0076\nBrand: boAt\nNumber of Items: 1\n"
+      + "Manufacturer information. Includes the earbuds, wireless charging case, USB cable, product manual and warranty documents.",
+  })!.identity;
+  const candidate = (name: string, colour: string) => parseProduct({
+    url: "https://www.boat-lifestyle.com/products/boat-airdopes-plus-222",
+    title: name,
+    text: "Brand: boAt\nChoose your color: " + colour + "\n"
+      + "Manufacturer information. Includes the earbuds with a charging case, USB cable, product manual and warranty documents."
+      + " Store page with the specifications.",
+  })!.identity;
+  assert.equal(compareIdentity(source, candidate("boAt Airdopes Plus 222 | Wireless Earbuds", "Carbon Black")), "match");
+  assert.equal(compareIdentity(source, candidate("boAt Airdopes Plus 223 | Wireless Earbuds", "Carbon Black")), "mismatch");
+  assert.equal(compareIdentity(source, candidate("boAt Airdopes Plus 222 | Wireless Earbuds", "Ivory White")), "mismatch");
+});
+
+const earbudsUrl = "https://www.amazon.in/dp/B0GXBG2MNF?th=1";
+const earbudsTitle = "boAt 2026 Launch Airdopes Plus 222 with Spatial Audio (Carbon Black)";
+const nativeEarbuds = {
+  asin: "B0GXBG2MNF", marketplace: "amazon.in", url: earbudsUrl, title: earbudsTitle, brand: "boAt",
+  price: 799, currency: "INR", availability: "In stock", deliverTo: "Bengaluru 560001",
+  buyBox: { deliveryEstimate: "FREE delivery tomorrow" },
+  specifications: { "Model Number": "PP0076", "Number of Items": "1" },
+  variations: { dimensions: ["Colour"], options: [
+    { asin: "B0GXBG2MNX", values: ["Ivory White"] }, { asin: "B0GXBG2MNF", values: ["Carbon Black"] },
+  ] },
+};
+
+test("Spidra pins the Amazon offer to the requested market, ASIN and delivery location", () => {
+  const amazon = parseSpidra(earbudsUrl, "560001", nativeEarbuds);
+  assert.equal(amazon?.identity.model, "Airdopes Plus 222");
+  assert.equal(amazon?.identity.colour, "Carbon Black");
+  assert.equal(amazon?.offer.price, 79900);
+  assert.equal(amazon?.offer.delivery, "deliverable");
+  assert.equal(parseSpidra(earbudsUrl, "400001", nativeEarbuds)?.offer.delivery, "unknown");
+  assert.equal(parseSpidra(earbudsUrl, "560001", { ...nativeEarbuds, asin: "B0GXBG2MNX" }), null);
+  assert.equal(parseSpidra(earbudsUrl, "560001", { ...nativeEarbuds, currency: "USD" })?.offer.price, null);
+});
+
+test("the boAt dork surfaces the exact official variant, with Spidra confirming Amazon afterward", async t => {
+  const keys = ["SPIDRA_API_KEY", "TINYFISH_API_KEY", "DATABASE_URL", "FIRECRAWL_API_KEY", "SERPER_API_KEY"] as const;
+  const original = keys.map(key => process.env[key]);
+  t.after(() => keys.forEach((key, i) => {
+    if (original[i] === undefined) delete process.env[key];
+    else process.env[key] = original[i];
+  }));
+  process.env.SPIDRA_API_KEY = "test-key";
+  process.env.TINYFISH_API_KEY = "test-key";
+  for (const key of keys.slice(2)) delete process.env[key];
+  const store = "https://www.boat-lifestyle.com/products/boat-airdopes-plus-222";
+  const queries: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit) => {
+    const endpoint = new URL(input);
+    if (endpoint.host === "api.spidra.io" && init.method === "POST") {
+      assert.equal(JSON.parse(init.body as string).urls[0].deliveryZip, "560001");
+      return Response.json({ jobId: "550e8400-e29b-41d4-a716-446655440000" }, { status: 202 });
+    }
+    if (endpoint.host === "api.spidra.io") return Response.json({ status: "completed", result: { content: nativeEarbuds } });
+    if (endpoint.host === "api.fetch.tinyfish.ai") {
+      assert.deepEqual(JSON.parse(init.body as string).urls, [earbudsUrl]);
+      return Response.json({ results: [{ url: earbudsUrl, title: "Amazon.in", text: "Amazon navigation ".repeat(15) }] });
+    }
+    if (endpoint.host === "www.boat-lifestyle.com") {
+      assert.equal(endpoint.pathname, "/products/boat-airdopes-plus-222.js");
+      return Response.json({
+        title: "boAt Airdopes Plus 222 | Wireless Earbuds",
+        options: [{ name: "Color", position: 1 }],
+        variants: [
+          { id: 123, options: ["Ivory White"], barcode: "8905650132502", price: 99900, available: true },
+          { id: 124, options: ["Carbon Black"], barcode: "8905650132496", price: 79900, available: false },
+        ],
+      });
+    }
+    const query = endpoint.searchParams.get("query") ?? "";
+    queries.push(query);
+    if (query.includes("B0GXBG2MNF")) return Response.json({ results: [{ url: earbudsUrl, title: earbudsTitle }] });
+    if (query.startsWith("site:boat-lifestyle.com")) return Response.json({ results: [{ url: store, title: "boAt Airdopes Plus 222" }] });
+    if (query.startsWith("site:flipkart.com")) return Response.json({ results: [
+      { url: "https://www.flipkart.com/plus-223/p/itm123", title: "boAt Airdopes Plus 223" },
+    ] });
+    return Response.json({ results: [] });
+  });
+  const events: CompareEvent[] = [];
+  await compare(earbudsUrl, undefined, AbortSignal.timeout(6000), Date.now() + 6000, event => events.push(event), "560001");
+  assert.ok(queries.includes('site:boat-lifestyle.com "Airdopes Plus 222"'));
+  const sources = events.filter(event => event.type === "source");
+  assert.equal(sources[0]?.observation.evidence, "search_index");
+  assert.equal(sources.at(-1)?.observation.offer.price, 79900);
+  const offers = events.filter(event => event.type === "retailer").map(event => event.result);
+  const official = offers.filter(result => result.retailer.host === "boat-lifestyle.com");
+  assert.equal(official[0]?.status, "unverified");
+  assert.equal(official.at(-1)?.status, "out_of_stock");
+  assert.equal(official.at(-1)?.observation?.url, store + "?variant=124");
+  assert.equal(official.at(-1)?.observation?.offer.price, 79900);
+  assert.ok(offers.some(result => result.retailer.host === FLIPKART.host && result.status === "not_listed"));
+});
+
 test("a blocked Amazon listing can show its indexed title without claiming a price or a different ASIN", async t => {
   const keys = ["TINYFISH_API_KEY", "FIRECRAWL_API_KEY", "DATABASE_URL"] as const;
   const original = keys.map(key => process.env[key]);
@@ -230,6 +333,7 @@ test("a blocked Amazon listing can show its indexed title without claiming a pri
       return Response.json({ results: [{ url, title: "Amazon.in", text: "Amazon navigation ".repeat(15) }] });
     }
     const query = endpoint.searchParams.get("query");
+    if (!query?.includes("B0GXBG2MNF")) return Response.json({ results: [] });
     if (query === 'site:amazon.in "B0GXBG2MNF"') return Response.json({ results: [
       { url: "https://amazon.in/dp/B0GXBG2MNF", title: "Amazon.in" },
     ] });

@@ -28,6 +28,10 @@ input { flex: 1; min-width: 0; border: 1px solid #b7c4b7; border-radius: 10px; b
 .url-row button { flex: none; border: 1px solid var(--green); border-radius: 10px; background: var(--green); color: white; padding: 14px 22px; font-weight: 750; }
 .url-row button span { margin-left: 5px; }
 .url-row button:hover { background: #034536; }
+.location-field { margin-top: 20px; }
+.location-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; }
+.location-row input { flex: 0 1 112px; padding: 8px 12px; }
+.location-row button { margin: 0; }
 .feedback { border-left: 3px solid #498e72; padding: 10px 15px; color: var(--muted); }
 .error { color: #922b24; border-color: #ab4a38; }
 .results { display: grid; gap: 28px; }

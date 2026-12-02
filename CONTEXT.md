@@ -6,6 +6,6 @@
 - **Exact match** is a candidate with the same brand, full manufacturer model or style code, and the required category or variant attributes. For general products, a barcode or ISBN can establish identity when variant evidence agrees.
 - **Offer** records an observed price and fees for the exact listing and variant.
 - **Stock** describes whether the checked item or size can be purchased.
-- **Delivery eligibility** describes whether the retailer can deliver that item to Mumbai `400001`.
+- **Delivery eligibility** describes whether the retailer can deliver that item to the checked Indian PIN. The default is Mumbai `400001`.
 - **Not listed** indicates that the search completed without finding an exact match.
 - **Couldn’t verify** indicates that the check finished with incomplete evidence. A known product link can still appear.

@@ -9,6 +9,7 @@ export function proxy(request: NextRequest) {
   const nonce = crypto.randomUUID();
   const policy = [
     "default-src 'self'",
+    "connect-src 'self' https://api.bigdatacloud.net",
     "script-src 'self' 'nonce-" + nonce + "'",
     "script-src-attr 'none'",
     "style-src 'self' 'unsafe-inline'",
@@ -21,6 +22,7 @@ export function proxy(request: NextRequest) {
   requestHeaders.set("Content-Security-Policy", policy);
   const response = NextResponse.next({ request: { headers: requestHeaders } });
   response.headers.set("Content-Security-Policy", policy);
+  response.headers.set("Permissions-Policy", "geolocation=(self)");
   response.headers.set("X-Content-Type-Options", "nosniff");
   response.headers.set("Cache-Control", "private, no-store");
   return response;
