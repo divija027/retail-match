@@ -7,5 +7,5 @@
 - **Offer** records an observed price and fees for the exact listing and variant.
 - **Stock** describes whether the checked item or size can be purchased.
 - **Delivery eligibility** describes whether the retailer can deliver that item to the checked Indian PIN. The default is Mumbai `400001`.
-- **Not listed** indicates that the search completed without finding an exact match.
+- **No exact match found** indicates that the retailer searches completed without finding an exact match. Similar products can appear separately on Flipkart.
 - **Couldn’t verify** indicates that the check finished with incomplete evidence. A known product link can still appear.

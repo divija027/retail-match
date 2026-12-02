@@ -37,6 +37,9 @@ export const FLIPKART = { host: "flipkart.com", name: "Flipkart" };
 export const CROMA = { host: "croma.com", name: "Croma" };
 export const MYNTRA = { host: "myntra.com", name: "Myntra" };
 export const BOAT = { host: "boat-lifestyle.com", name: "boAt" };
+export const HAVELLS = { host: "havells.com", name: "Havells" };
+export const ZEPTO = { host: "zepto.com", name: "Zepto" };
+export const BLINKIT = { host: "blinkit.com", name: "Blinkit" };
 export const EXTRA_STORES: Retailer[] = [
   CROMA, MYNTRA,
   { host: "reliancedigital.in", name: "Reliance Digital" },
@@ -45,6 +48,7 @@ export const EXTRA_STORES: Retailer[] = [
   { host: "samsung.com", name: "Samsung" },
   { host: "sathya.store", name: "Sathya" },
   BOAT,
+  HAVELLS, ZEPTO, BLINKIT,
   { host: "ajio.com", name: "AJIO" },
   { host: "nykaa.com", name: "Nykaa" },
   { host: "bigbasket.com", name: "BigBasket" },
@@ -52,10 +56,14 @@ export const EXTRA_STORES: Retailer[] = [
   { host: "bookswagon.com", name: "Bookswagon" },
 ];
 
+export type ListingLink = { url: string; title: string; price?: number };
+
 export type Result = {
   retailer: Retailer;
   status: Status;
   observation?: Observation;
+  listing?: ListingLink;
+  similar?: ListingLink[];
   reason?: string;
   extra?: boolean;
 };
@@ -72,8 +80,12 @@ export function matchesHost(url: URL, host: string) {
 
 function singleUrl(input: string) {
   const raw = input.trim();
-  if (!/^https:\/\//i.test(raw) || /[\s\p{Cc}<>"\\]/u.test(raw) || /https?:\/\//i.test(raw.slice(8))) return null;
-  return URL.parse(raw);
+  if (/[\s\p{Cc}<>"\\]/u.test(raw)) return null;
+  const address = /^[a-z0-9][a-z0-9.-]+\//i.test(raw) ? "https://" + raw : raw;
+  if (!/^https:\/\//i.test(address) || /https?:\/\//i.test(address.slice(8))) return null;
+  const firstPath = address.indexOf("/", 8);
+  if (firstPath >= 0 && /(?:amazon\.in|amzn\.(?:in|to))\//i.test(address.slice(firstPath + 1))) return null;
+  return URL.parse(address);
 }
 
 export function amazonUrl(input: string): string | null {
@@ -112,10 +124,14 @@ export function productUrl(input: string, retailer: Retailer): string | null {
   if (retailer.host === "bigbasket.com" && !/^\/pd\/\d+\/[a-z0-9-]+\/?$/i.test(path)) return null;
   if (retailer.host === "firstcry.com" && !/\/\d+\/product-detail\/?$/i.test(path)) return null;
   if (retailer.host === "bookswagon.com" && !/^\/book\/[a-z0-9-]+\/\d{13}\/?$/i.test(path)) return null;
+  if (retailer === HAVELLS && (!["havells.com", "www.havells.com", "shop.havells.com"].includes(url.hostname)
+    || !/\/[a-z0-9-]+-[a-z]{2,}[a-z0-9]*\d{2}\.html$/i.test(path))) return null;
+  if (retailer === ZEPTO && !/^\/pn\/[^/]+\/pvid\/[0-9a-f-]{36}\/?$/i.test(path)) return null;
+  if (retailer === BLINKIT && !/^\/prn\/[^/]+\/prid\/\d+\/?$/i.test(path)) return null;
   if (path === "/" || /\/(?:search|reviews|editorial|blog)\b/i.test(path)) return null;
   url.hash = "";
   for (const key of Array.from(url.searchParams.keys())) {
-    if (/^(?:utm_.+|gclid|fbclid|otracker1?|srno|iid|lid|marketplace|qH|fm|entryMethod|tgi)$/i.test(key)) url.searchParams.delete(key);
+    if (/^(?:utm_.+|gclid|fbclid|srsltid|otracker1?|srno|iid|lid|marketplace|qH|fm|entryMethod|tgi)$/i.test(key)) url.searchParams.delete(key);
   }
   return url.toString();
 }
@@ -125,6 +141,7 @@ export function listingKey(input: string) {
   const host = url.hostname.replace(/^(?:\d+\.)?www\./, "");
   if (host === "flipkart.com") return host + ":" + (url.searchParams.get("pid") ?? url.pathname.match(/\/p\/(itm[a-z0-9]+)/i)?.[1]);
   if (host === BOAT.host) return host + url.pathname.replace(/\/$/, "");
+  if ([HAVELLS.host, ZEPTO.host, BLINKIT.host].includes(host)) return host + ":" + url.pathname.split("/").filter(Boolean).at(-1);
   return host + url.pathname + url.search;
 }
 

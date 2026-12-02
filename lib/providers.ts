@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { amazonShortUrl, amazonUrl, BOAT, listingKey, matchesHost, normalized, productUrl, type Identity, type Observation, type Retailer } from "./domain.ts";
+import { amazonShortUrl, amazonUrl, BLINKIT, BOAT, HAVELLS, listingKey, matchesHost, normalized, productUrl, type Identity, type Observation, type Retailer } from "./domain.ts";
 import { parseIdentity, type ProductPage } from "./parse.ts";
 
 const searchHit = z.object({ url: z.string().max(2000), title: z.string().default(""), snippet: z.string().default("") });
@@ -67,6 +67,20 @@ export async function search(query: string, signal: AbortSignal, google = false)
   return payload.results.map(hit => ({ ...hit, snippet: hit.content }));
 }
 
+export async function googleIndia(query: string, signal: AbortSignal): Promise<SearchHit[]> {
+  if (process.env.SERPER_API_KEY) return search(query, signal, true);
+  const key = process.env.SPIDRA_API_KEY;
+  if (!key) return [];
+  const link = "https://www.google.com/search?" + new URLSearchParams({ q: query, gl: "in", hl: "en" });
+  const response = await fetch("https://api.spidra.io/api/templates/google-results-from-links/runs", {
+    method: "POST", headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+    body: JSON.stringify({ inputs: { links: [link] }, wait: true }), signal,
+  });
+  if (response.status !== 200) return [];
+  const result = z.object({ run: z.object({ rows: z.array(searchHit).max(50).optional() }) }).parse(await data(response));
+  return result.run.rows ?? [];
+}
+
 function validReturnedUrl(original: string, returned: string, retailer?: Retailer) {
   if (retailer) {
     const destination = productUrl(returned, retailer);
@@ -110,6 +124,39 @@ export async function fireRead(url: string, signal: AbortSignal, retailer?: Reta
   if ((result.metadata.statusCode && result.metadata.statusCode >= 400)
     || !result.metadata.url || !validReturnedUrl(url, result.metadata.url, retailer)) return null;
   return { url, title: result.metadata.title ?? "", text: result.markdown };
+}
+
+const catalogProduct = z.object({
+  "@type": z.literal("Product"),
+  name: z.string().max(500),
+  brand: z.object({ name: z.string().max(100) }),
+  color: z.string().max(100).optional(),
+  offers: z.object({ price: z.coerce.number().positive().max(100_000_000),
+    priceCurrency: z.literal("INR"), availability: z.string().optional() }),
+});
+
+export async function catalogRead(url: string, retailer: Retailer, signal: AbortSignal): Promise<Observation | null> {
+  if (retailer !== HAVELLS && retailer !== BLINKIT) return null;
+  const response = await fetch(url, { redirect: "error", signal });
+  if (!response.ok || !validReturnedUrl(url, response.url || url, retailer)) return null;
+  const html = await response.text();
+  const blocks = html.matchAll(/<script\b[^>]{0,512}type=["']application\/ld\+json["'][^>]{0,256}>\s*([\s\S]{1,60000}?)<\/script>/gi);
+  for (const [, block] of blocks) {
+    let json: unknown;
+    try { json = JSON.parse(block); } catch { continue; }
+    const parsed = catalogProduct.safeParse(json);
+    if (!parsed.success) continue;
+    const product = parsed.data;
+    const identity = parseIdentity(product.name.replace(/&amp;/g, "&").trim(), [
+      "Brand: " + product.brand.name, ...(product.color ? ["Colour: " + product.color] : []),
+    ]);
+    const stock = retailer === BLINKIT ? "unknown" : product.offers.availability?.endsWith("/InStock") ? "in_stock"
+      : product.offers.availability?.endsWith("/OutOfStock") ? "out_of_stock" : "unknown";
+    return { url, identity, offer: {
+      price: Math.round(product.offers.price * 100), fee: null, stock, delivery: "unknown", checkedSize: null, checkedAt: new Date().toISOString(),
+    } };
+  }
+  return null;
 }
 
 async function boatProduct(ajax: URL, signal: AbortSignal): Promise<unknown> {

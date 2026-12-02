@@ -13,13 +13,13 @@ Think of it like looking for the same toy in two shops. First, we read the name 
 | Sneakers and apparel | Flipkart, Myntra | Brand, model or style code, colour |
 | Other products | Flipkart | Matching barcode or ISBN, or brand and manufacturer model with matching variant details |
 
-Every Amazon India product category can enter the comparison. India-localized search can add up to two relevant listings from supported stores. It also checks known brand domains directly and reads the selected boAt variant from the official storefront. Fashion availability follows the Amazon-selected size when available. Stock and delivery are separate. The app checks the optional delivery PIN and defaults to Mumbai `400001`. **Use my location** prompts for permission and sends approximate coordinates from the browser to BigDataCloud to suggest an editable PIN. The comparison API receives the PIN, and offer cache entries are scoped to it.
+Every Amazon India product category can enter the comparison. India-localized search can add up to three listings from supported stores, including brand stores, Zepto and Blinkit. A branded model link can appear when the live variant or purchase details are unverified. When no exact Flipkart listing can be confirmed, the app can suggest up to three similar Flipkart products separately. Fashion availability follows the Amazon-selected size when available. Stock and delivery are separate. The app checks the optional delivery PIN and defaults to Mumbai `400001`. **Use my location** prompts for permission and sends approximate coordinates from the browser to BigDataCloud to suggest an editable PIN. The comparison API receives the PIN, and offer cache entries are scoped to it.
 
 Spidra requests the Amazon listing and applies the checked PIN. An exact-ASIN search result can provide the initial name and start discovery while the live offer loads. Retailer results based on that early information are provisional until the Amazon variant is confirmed. Retailers that only expose public, unscoped stock data can show an observed price or stock signal with delivery still unverified.
 
 ## Run locally
 
-Use Node.js 22 or newer and pnpm. Copy `.env.example` to `.dev.vars` and set `SPIDRA_API_KEY` for Amazon and `TINYFISH_API_KEY` for India-localized discovery and other retailer page reads. A `SERPER_API_KEY` enables Google results for broader retailer discovery. When it is absent, external discovery uses the configured India-localized search provider.
+Use Node.js 22 or newer and pnpm. Copy `.env.example` to `.dev.vars` and set `SPIDRA_API_KEY` for Amazon and `TINYFISH_API_KEY` for discovery and other retailer page reads. Google retailer queries use India localization through Serper when `SERPER_API_KEY` is configured. The app can also request Google results through Spidra within the retailer deadline, alongside TinyFish's India-localized search.
 
 ```sh
 pnpm install
@@ -52,6 +52,6 @@ See the [domain glossary](CONTEXT.md) and the [matching decision](docs/adr/0001-
 
 ## Input and capacity
 
-The form and API accept one HTTPS Amazon India product link. This includes common desktop, mobile and Amazon share links that resolve to an India product. Provider text is rendered as text and product links come from approved retailer domains. The production page uses a script nonce, and the page and comparison API send `X-Content-Type-Options: nosniff`.
+The form and API accept one Amazon India product link. A link pasted without its scheme is normalized to HTTPS. The app also accepts desktop, mobile and Amazon share links that resolve to an India product. Provider text is rendered as text and product links come from approved retailer domains. The production page uses a script nonce, and the page and comparison API send `X-Content-Type-Options: nosniff`.
 
-Results stream without pagination. The comparison caps the default retailer cards and up to two additional results. The Worker caps discovery and product-page checks, enforces an approximate per-IP rate limit at each Cloudflare location, and reads fresh offers from the Neon cache. Search and provider quotas bound throughput. High-concurrency capacity needs a measured load test.
+Results stream without pagination. The comparison caps the default retailer cards and includes up to three additional retailers. The Worker caps discovery and product-page checks, enforces an approximate per-IP rate limit at each Cloudflare location, and reads fresh offers from the Neon cache. Search and provider quotas bound throughput. High-concurrency capacity needs a measured load test.

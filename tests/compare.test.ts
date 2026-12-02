@@ -4,7 +4,7 @@ import { amazonShortUrl, amazonUrl, compareIdentity, FLIPKART, productUrl, resul
 import { applyModelEvidence, rank } from "../lib/models.ts";
 import { categoryOf, parseProduct } from "../lib/parse.ts";
 import { compare } from "../lib/compare.ts";
-import { resolveAmazonLink } from "../lib/providers.ts";
+import { googleIndia, resolveAmazonLink } from "../lib/providers.ts";
 import { parseSpidra } from "../lib/spidra.ts";
 
 const tv: Identity = {
@@ -13,12 +13,26 @@ const tv: Identity = {
 };
 
 test("Amazon URLs are validated without losing the variant", () => {
+  assert.equal(amazonUrl("amazon.in/Havells-Trimmer-Special-Guarantee-BT4001/dp/B0GNRN5619/ref=sr_1?th=1&q=trimmer"), "https://www.amazon.in/dp/B0GNRN5619?th=1");
+  assert.equal(amazonUrl("amazon.in.example.com/Havells/dp/B0GNRN5619"), null);
   assert.equal(amazonUrl("https://www.amazon.in/Test/dp/B0HBC8Q28H/ref=x?th=1&tag=tracking"), "https://www.amazon.in/dp/B0HBC8Q28H?th=1");
   assert.equal(amazonUrl("https://amazon.in.example.com/dp/B0HBC8Q28H"), null);
   assert.equal(amazonUrl("https://user:pass@amazon.in/dp/B0HBC8Q28H"), null);
   assert.equal(amazonUrl("https://www.amazon.in/gp/aw/d/B0HBC8Q28H"), "https://www.amazon.in/dp/B0HBC8Q28H");
   assert.equal(productUrl("https://www.flipkart.com/product/p/itme?pid=TVSHPKR7EZXKSY3J", FLIPKART)?.includes("pid="), true);
   assert.equal(productUrl("https://www.flipkart.com/search?q=sony", FLIPKART), null);
+});
+
+test("Havells trimmer model labels resolve without chopping model suffixes", () => {
+  const url = "https://www.flipkart.com/havells/p/itmf6f0ee995ef43";
+  const title = "HAVELLS Beard & Hair Trimmer|2-in-1 Special Blade|TypeC Fast Charge|BT4001 Trimmer 90 min Runtime";
+  const text = "# " + title + "\n₹699\nBrand: HAVELLS\nModel Number: Beard & Hair Trimmer|2-in-1 Special Blade|TypeC Fast Charge|BT4001\n"
+    + "Brand Color: Black\nIn The Box: Trimmer, four beard combs, two hair combs, one brush, one oil bottle and a USB cable.";
+  const exact = parseProduct({ url, text, title })!.identity;
+  const different = parseProduct({ url, text: text.replaceAll("BT4001", "BT4001A"), title: title.replace("BT4001", "BT4001A") })!.identity;
+  assert.equal(exact.model, "BT4001");
+  assert.equal(different.model, "BT4001A");
+  assert.equal(compareIdentity(exact, different), "mismatch");
 });
 
 test("share links follow only an Amazon shortener chain that ends at an India product", async t => {
@@ -47,6 +61,30 @@ test("only one Amazon India URL can be submitted", () => {
   }
   assert.equal(amazonUrl("  " + first + "  "), first);
   assert.equal(amazonUrl(first + "?tag=a%20b"), first);
+  assert.equal(amazonUrl(first.replace("https://", "") + "/" + second.replace("https://", "")), null);
+});
+
+test("Google retailer queries use India localization with the configured provider", async t => {
+  const env = { spidra: process.env.SPIDRA_API_KEY, serper: process.env.SERPER_API_KEY };
+  process.env.SPIDRA_API_KEY = "test-key";
+  delete process.env.SERPER_API_KEY;
+  t.after(() => {
+    for (const [key, value] of [["SPIDRA_API_KEY", env.spidra], ["SERPER_API_KEY", env.serper]] as const) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const dork = 'site:flipkart.com Havells "BT4001"';
+  t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    assert.equal(new URL(input).pathname, "/api/templates/google-results-from-links/runs");
+    const [link] = JSON.parse(init.body as string).inputs.links;
+    const url = new URL(link);
+    assert.equal(url.hostname, "www.google.com");
+    assert.equal(url.searchParams.get("gl"), "in");
+    assert.equal(url.searchParams.get("q"), dork);
+    return Response.json({ run: { rows: [{ title: "HAVELLS BT4001", url: "https://www.flipkart.com/trimmer/p/itmf6f0ee995ef43" }] } });
+  });
+  assert.equal((await googleIndia(dork, AbortSignal.timeout(2000)))[0]?.title, "HAVELLS BT4001");
 });
 
 test("active-content schemes and raw markup are rejected at the URL boundary", () => {
@@ -318,7 +356,9 @@ test("the boAt dork surfaces the exact official variant, with Spidra confirming 
   assert.equal(official.at(-1)?.status, "out_of_stock");
   assert.equal(official.at(-1)?.observation?.url, store + "?variant=124");
   assert.equal(official.at(-1)?.observation?.offer.price, 79900);
-  assert.ok(offers.some(result => result.retailer.host === FLIPKART.host && result.status === "not_listed"));
+  const flipkart = offers.find(result => result.retailer.host === FLIPKART.host);
+  assert.equal(flipkart?.status, "not_listed");
+  assert.deepEqual(flipkart.similar, [{ title: "boAt Airdopes Plus 223", url: "https://www.flipkart.com/plus-223/p/itm123" }]);
 });
 
 test("a blocked Amazon listing can show its indexed title without claiming a price or a different ASIN", async t => {
@@ -398,4 +438,40 @@ Insulated portable cooler box, with a durable carry handle and large capacity fo
   assert.equal(result?.status, "in_stock");
   assert.equal(result?.observation?.offer.price, 200000);
   assert.equal(result?.extra, true);
+});
+
+test("an exact Zepto model in the product URL survives a blocked retailer read", async t => {
+  const keys = ["TINYFISH_API_KEY", "FIRECRAWL_API_KEY", "SERPER_API_KEY", "SPIDRA_API_KEY", "DATABASE_URL"] as const;
+  const previous = keys.map(key => process.env[key]);
+  t.after(() => keys.forEach((key, index) => {
+    if (previous[index] === undefined) delete process.env[key];
+    else process.env[key] = previous[index];
+  }));
+  process.env.TINYFISH_API_KEY = "test-key";
+  for (const key of keys.slice(1)) delete process.env[key];
+  const amazon = "https://www.amazon.in/dp/B0GNRN5619";
+  const zepto = "https://www.zepto.com/pn/havells-beard-hair-trimmer-bt4001/pvid/db28f010-2f32-4347-a1f6-fe720e1879c7";
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit) => {
+    const endpoint = new URL(input);
+    if (endpoint.host === "api.fetch.tinyfish.ai") {
+      const [url] = JSON.parse(init.body as string).urls;
+      const title = "Havells BT4001 Beard & Hair Trimmer";
+      return Response.json({ results: url === amazon ? [{
+        url, title, text: "# " + title + "\n₹599\nBrand: Havells\nModel Number: BT4001\nColour: Black\n"
+          + "Product details for the trimmer, including the combs, guard sizes, power source, battery runtime and accessories.",
+      }] : [] });
+    }
+    assert.equal(endpoint.searchParams.get("location"), "IN");
+    const query = endpoint.searchParams.get("query") ?? "";
+    return Response.json({ results: query === 'site:zepto.com "BT4001"' ? [{
+      title: "Havells Beard & Hair Trimmer - Buy at ₹699 Online", url: zepto + "?srsltid=tracking",
+    }] : [] });
+  });
+  const events: CompareEvent[] = [];
+  await compare(amazon, undefined, AbortSignal.timeout(4500), Date.now() + 4500, event => events.push(event));
+  const found = events.find(event => event.type === "retailer" && event.result.retailer.host === "zepto.com");
+  assert.equal(found?.type, "retailer");
+  assert.equal(found.result.listing?.url, zepto);
+  assert.equal(found.result.status, "unverified");
+  assert.equal(found.result.listing?.price, undefined);
 });

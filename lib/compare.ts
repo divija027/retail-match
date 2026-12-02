@@ -1,11 +1,11 @@
 import { cache, type Cache } from "./cache.ts";
 import {
-  AMAZON_READ_MS, amazonUrl, BOAT, compareIdentity, DEADLINE_MS, EXTRA_STORES, listingKey, normalized, PIN, productUrl, resultFor, retailersFor,
-  type CompareEvent, type Identity, type Observation, type Result, type Retailer,
+  AMAZON_READ_MS, amazonUrl, BLINKIT, BOAT, compareIdentity, DEADLINE_MS, EXTRA_STORES, FLIPKART, HAVELLS, listingKey, normalized, PIN, productUrl, resultFor, retailersFor, ZEPTO,
+  type CompareEvent, type Identity, type ListingLink, type Observation, type Result, type Retailer,
 } from "./domain.ts";
 import { enrich, rank } from "./models.ts";
 import { indexedAmazonProduct, modelFromTitle, parseProduct, type ProductPage } from "./parse.ts";
-import { boatRead, fireRead, search, tinyRead, within, type SearchHit } from "./providers.ts";
+import { boatRead, catalogRead, fireRead, googleIndia, search, tinyRead, within, type SearchHit } from "./providers.ts";
 import { spidraRead } from "./spidra.ts";
 
 const timeLeft = (end: number) => end - Date.now();
@@ -27,6 +27,13 @@ function searchTerms(source: Identity) {
     source.colour].filter(Boolean).join(" ");
   const exact = code ? '"' + code + '"' : title;
   return { exact, alternate: [title, code, variant].filter(Boolean).join(" ").slice(0, 220) };
+}
+
+function similarQuery(source: Identity) {
+  const title = source.name.split(/[|:]/)[0].split(/\s+/)
+    .filter(word => normalized(word.replace(/[^a-z0-9-]/gi, "")) !== normalized(source.model ?? ""))
+    .join(" ").replace(/\b\d+(?:\s+in\s+\d+)?\b/g, "");
+  return title.trim().slice(0, 90);
 }
 
 async function observe(url: string, cached: Cache, signal: AbortSignal, end: number, pin: string, retailer?: Retailer, size?: string | null) {
@@ -99,71 +106,103 @@ function exactSnippet(hit: SearchHit, model: string | null) {
 }
 
 function conflictingTitle(hit: SearchHit, source: Identity) {
-  if (!source.model || normalized(source.brand ?? "") !== "boat") return false;
+  if (!source.model || !["boat", "havells"].includes(normalized(source.brand ?? ""))) return false;
   const model = modelFromTitle(hit.title, null);
   return !!model && normalized(model) !== normalized(source.model);
 }
 
+function modelListing(hit: SearchHit, source: Identity, retailer: Retailer): ListingLink | undefined {
+  const title = hit.title.trim();
+  const branded = !source.brand || (retailer === HAVELLS && normalized(source.brand) === "havells")
+    || exactSnippet({ ...hit, snippet: "" }, source.brand);
+  const slug = retailer === ZEPTO ? new URL(hit.url).pathname.split("/")[2]?.replace(/-/g, " ") ?? "" : "";
+  if (branded && exactSnippet({ ...hit, snippet: slug }, source.model ?? matchCode(source)) && !conflictingTitle(hit, source)) {
+    return { title: title.slice(0, 200), url: hit.url };
+  }
+}
+
+async function similarOnFlipkart(source: Identity, hits: SearchHit[], cached: Cache, signal: AbortSignal, end: number) {
+  const remaining = timeLeft(end);
+  const query = similarQuery(source);
+  const more = query && remaining > 700
+    ? await search("site:flipkart.com " + query, within(signal, Math.min(2400, remaining)), true).catch(() => []) : [];
+  const words = new Set(normalized(query).match(/[a-z]{4,}/g) ?? []);
+  if (source.brand) for (const word of normalized(source.brand).split(" ")) words.delete(word);
+  const candidates = collection([...more, ...hits], FLIPKART, new Set()).filter(hit => {
+    if (exactSnippet({ ...hit, snippet: "" }, source.model ?? matchCode(source))) return false;
+    const common = new Set((normalized(hit.title.split(/price in india| - buy/i)[0]).match(/[a-z]{4,}/g) ?? [])
+      .filter(word => words.has(word)));
+    return common.size >= Math.min(words.size, 2) && common.size > 0;
+  }).slice(0, 6);
+  const budget = timeLeft(end);
+  const ranked = budget > 850 ? await rank(source, candidates, cached, within(signal, Math.min(1100, budget))) : candidates;
+  return ranked.slice(0, 3).map(hit => ({ title: hit.title.split(/price in india| - buy/i)[0].trim().slice(0, 180), url: hit.url }));
+}
+
 async function checkBatch(hits: SearchHit[], retailer: Retailer, source: Identity, cached: Cache, signal: AbortSignal, end: number, pin: string) {
-  let unknown = false;
   let best: Result | undefined;
+  let possible: Result | undefined;
   await Promise.all(hits.map(async hit => {
+    const catalog = retailer === HAVELLS || retailer === BLINKIT;
     const observation = await (retailer === BOAT
       ? boatRead(hit.url, source, within(signal, 5000))
+      : catalog ? catalogRead(hit.url, retailer, within(signal, 2900)).catch(() => null)
+        .then(found => found ?? observe(hit.url, cached, signal, end, pin, retailer, source.size))
       : observe(hit.url, cached, signal, end, pin, retailer, source.size)).catch(() => null);
-    if (!observation) {
-      unknown = true;
-      return;
-    }
+    if (!observation) return;
     const match = compareIdentity(source, observation.identity);
-    if (match === "unknown") unknown = true;
+    if (match === "unknown") {
+      if (catalog && source.model && normalized(source.model) === normalized(observation.identity.model ?? "")) {
+        possible = { retailer, observation, status: "unverified", reason: "Model listed. Exact variant and delivery to this PIN are unverified." };
+      }
+    }
     if (match === "match") {
       const result = resultFor(retailer, observation, source);
       if (!best || (best.status === "unverified" && result.status !== "unverified")
         || (result.status === "in_stock" && best.status !== "in_stock")) best = result;
     }
   }));
-  return { best, unknown };
+  return { best, possible };
 }
 
-async function lookup(retailer: Retailer, source: Identity, cached: Cache, signal: AbortSignal, end: number, pin: string): Promise<Result> {
+async function lookup(retailer: Retailer, source: Identity, cached: Cache, signal: AbortSignal, end: number, pin: string, google: Promise<SearchHit[]>): Promise<Result> {
   const unresolved = { retailer, status: "unverified", reason: "Couldn’t confirm the listing or purchase details within this check." } satisfies Result;
   const { exact, alternate } = searchTerms(source);
   const code = matchCode(source);
   const searchSignal = within(signal, 3600);
   const seen = new Set<string>();
-  const branches = [exact, alternate].map(query =>
-    search("site:" + retailer.host + " " + query, searchSignal).then(hits => collection(hits, retailer, new Set())));
-  const [a, b] = await Promise.allSettled(branches);
+  const branches = [[source.brand, exact].filter(Boolean).join(" "), alternate].map(query =>
+    search("site:" + retailer.host + " " + query, searchSignal, true).then(hits => collection(hits, retailer, new Set())));
+  const [[a, b], googleHits] = await Promise.all([Promise.allSettled(branches), google]);
   const exactHits = a.status === "fulfilled" ? a.value : [];
   const alternateHits = b.status === "fulfilled" ? b.value : [];
-  const all = collection([...exactHits.slice(0, 5), ...alternateHits.slice(0, 5)], retailer, seen);
+  const all = collection([...googleHits, ...exactHits.slice(0, 5), ...alternateHits.slice(0, 5)], retailer, seen);
   const hits = all.filter(hit => !conflictingTitle(hit, source))
     .sort((left, right) => Number(exactSnippet(right, code)) - Number(exactSnippet(left, code)));
   const lead = hits[0];
-  if (!lead && (a.status === "rejected" || b.status === "rejected")) return unresolved;
   let candidates = hits;
   const explicit = lead && exactSnippet(lead, code);
   const rankingBudget = timeLeft(end) - 3700;
   if (!explicit && rankingBudget >= 900) candidates = await rank(source, hits, cached, within(signal, rankingBudget));
-  const first = await checkBatch(candidates.slice(0, explicit ? 1 : 2), retailer, source, cached, signal, end, pin);
+  const first = await checkBatch(candidates.slice(0, 2), retailer, source, cached, signal, end, pin);
   if (first.best) return first.best;
-  const start = explicit ? 1 : 2;
-  if (timeLeft(end) < 850 || signal.aborted) return unresolved;
-  const later = await checkBatch(candidates.slice(start, 4), retailer, source, cached, signal, end, pin);
-  if (later.best) return later.best;
-  const incomplete = a.status === "rejected" || b.status === "rejected" || first.unknown || later.unknown
-    || exactHits.length > 5 || alternateHits.length > 5 || candidates.length > 4;
-  if (incomplete) return unresolved;
-  return { retailer, status: "not_listed", reason: "No exact product found in the completed retailer searches." };
+  const listing = hits.map(hit => modelListing(hit, source, retailer)).find(Boolean);
+  if (listing) return { ...unresolved, listing, reason: "Model listed. Exact variant, live price and delivery are unverified." };
+  const canFinish = timeLeft(end) > 850 && !signal.aborted;
+  const later = canFinish && await checkBatch(candidates.slice(2, 4), retailer, source, cached, signal, end, pin);
+  if (later && later.best) return later.best;
+  const complete = canFinish && a.status === "fulfilled" && b.status === "fulfilled"
+    && !hits.some(hit => exactSnippet(hit, code));
+  const result: Result = complete ? { retailer, status: "not_listed", reason: "No exact match found in the retailer searches." } : unresolved;
+  return retailer === FLIPKART && canFinish ? { ...result, similar: await similarOnFlipkart(source, all, cached, signal, end) } : result;
 }
 
-async function extras(source: Identity, primary: Retailer[], cached: Cache, signal: AbortSignal, end: number, pin: string, emit: (result: Result) => void) {
+async function extras(source: Identity, primary: Retailer[], cached: Cache, signal: AbortSignal, end: number, pin: string, google: Promise<SearchHit[]>, emit: (result: Result) => void) {
   const { exact } = searchTerms(source);
   const stores = new Set(primary.map(store => store.host));
   const brand = source.brand ?? "";
   const excluded = Array.from(stores, host => "-site:" + host).join(" ");
-  const brandStore = normalized(brand) === "boat" ? BOAT : normalized(brand) === "samsung"
+  const brandStore = normalized(brand) === "boat" ? BOAT : normalized(brand) === "havells" ? HAVELLS : normalized(brand) === "samsung"
     ? EXTRA_STORES.find(store => store.host === "samsung.com") : undefined;
   const modelSlug = source.model && normalized(source.model).match(/^airdopes\s+[a-z0-9 ]+$/i)?.[0].replace(/ /g, "-");
   const guess = brandStore === BOAT && modelSlug ? "https://www.boat-lifestyle.com/products/boat-" + modelSlug : null;
@@ -175,7 +214,12 @@ async function extras(source: Identity, primary: Retailer[], cached: Cache, sign
   const scope = within(signal, 3600);
   const branches = [search([exact, brand, "buy -site:amazon.in", excluded].filter(Boolean).join(" "), scope, true)];
   if (brandStore) branches.unshift(search("site:" + brandStore.host + " " + exact, scope, true));
-  const hits = (await Promise.allSettled(branches)).flatMap(branch => branch.status === "fulfilled" ? branch.value : []);
+  const preferred = brandStore === HAVELLS ? [HAVELLS, ZEPTO, BLINKIT] : brandStore ? [brandStore] : [];
+  if (brandStore === HAVELLS) {
+    for (const retailer of [ZEPTO, BLINKIT]) branches.push(search("site:" + retailer.host + " " + exact, scope, true));
+  }
+  const [branchesFound, googleHits] = await Promise.all([Promise.allSettled(branches), google]);
+  const hits = [...googleHits, ...branchesFound.flatMap(branch => branch.status === "fulfilled" ? branch.value : [])];
   const code = matchCode(source);
   const groups = new Map<Retailer, SearchHit[]>();
   const seen = new Set<string>();
@@ -189,16 +233,20 @@ async function extras(source: Identity, primary: Retailer[], cached: Cache, sign
   }
   const confirmed = await direct;
   if (confirmed) groups.delete(BOAT);
-  const chosen = [...groups].sort(([left, a], [right, b]) => Number(right === brandStore) - Number(left === brandStore)
-    || Number(b.some(hit => exactSnippet(hit, code))) - Number(a.some(hit => exactSnippet(hit, code)))).slice(0, confirmed ? 1 : 2);
+  const chosen = [...groups].sort(([left, a], [right, b]) => Number(preferred.includes(right)) - Number(preferred.includes(left))
+    || Number(b.some(hit => exactSnippet(hit, code))) - Number(a.some(hit => exactSnippet(hit, code)))).slice(0, confirmed ? 2 : 3);
   await Promise.all(chosen.map(async ([retailer, candidates]) => {
     if (timeLeft(end) < 900 || signal.aborted) return;
-    candidates.sort((a, b) => Number(exactSnippet(b, code)) - Number(exactSnippet(a, code)));
+    candidates.sort((a, b) => Number(!!modelListing(b, source, retailer)) - Number(!!modelListing(a, source, retailer))
+      || Number(exactSnippet(b, code)) - Number(exactSnippet(a, code)));
     const budget = timeLeft(end) - 3500;
-    const ordered = !exactSnippet(candidates[0], code) && budget >= 900
+    const ordered = !modelListing(candidates[0], source, retailer) && !exactSnippet(candidates[0], code) && budget >= 900
       ? await rank(source, candidates.slice(0, 4), cached, within(signal, budget)) : candidates;
-    const { best } = await checkBatch(ordered.slice(0, 2), retailer, source, cached, signal, end, pin);
-    if (best) emit({ ...best, extra: true });
+    const { best, possible } = await checkBatch(ordered.slice(0, 2), retailer, source, cached, signal, end, pin);
+    const listing = ordered.map(hit => modelListing(hit, source, retailer)).find(Boolean);
+    const result = best ?? possible ?? (listing ? { retailer, listing, status: "unverified" as const,
+      reason: "Model listed. Exact variant, live price and delivery are unverified." } : null);
+    if (result) emit({ ...result, extra: true });
   }));
 }
 
@@ -213,13 +261,18 @@ async function checkRetailers(source: Observation, only: string | undefined, cac
   }
   const deadline = Math.min(end, Date.now() + DEADLINE_MS);
   const budget = within(signal, Math.max(1, timeLeft(deadline)));
+  const { exact } = searchTerms(source.identity);
+  const sites = only ? "site:" + only : normalized(source.identity.brand ?? "") === "havells"
+    ? "(site:flipkart.com OR site:havells.com OR site:zepto.com OR site:blinkit.com)" : "-site:amazon.in";
+  const google = googleIndia([exact, source.identity.brand, sites].filter(Boolean).join(" "),
+    within(budget, 4000)).catch(() => []);
   const tasks = targets.map(async retailer => {
-    const result = await lookup(retailer, source.identity, cached, budget, deadline, pin).catch(() => ({
+    const result = await lookup(retailer, source.identity, cached, budget, deadline, pin, google).catch(() => ({
       retailer, status: "unverified" as const, reason: "The retailer check did not finish. Try again.",
     }));
     emit(result);
   });
-  if (!only) tasks.push(extras(source.identity, retailers, cached, budget, deadline, pin, emit).catch(() => {}));
+  if (!only) tasks.push(extras(source.identity, retailers, cached, budget, deadline, pin, google, emit).catch(() => {}));
   await Promise.allSettled(tasks);
 }
 
@@ -252,10 +305,30 @@ export async function compare(url: string, only: string | undefined, signal: Abo
   read.abort();
   const show = (observation: Observation, resetRetailers?: boolean) =>
     emit({ type: "source", observation, retailers: retailersFor(observation.identity.category), resetRetailers });
-  const publish = (result: Result, observation: Observation) =>
-    emit({ type: "retailer", result: observation.evidence ? { ...result, status: "unverified",
+  const publish = (result: Result, observation: Observation) => {
+    if (observation.evidence) {
+      emit({ type: "retailer", result: { ...result, status: "unverified",
       reason: result.observation ? "Possible match. The Amazon variant is unverified."
-        : "The Amazon listing didn’t provide enough detail to verify the same product here." } : result });
+        : result.listing ? result.reason : "The Amazon listing didn’t provide enough detail to verify the same product here." } });
+      return;
+    }
+    if (result.observation) {
+      const match = compareIdentity(observation.identity, result.observation.identity);
+      if (match === "mismatch") {
+        if (!result.extra) emit({ type: "retailer", result: { retailer: result.retailer, status: "unverified",
+          reason: "The candidate lists a different variant." } });
+        return;
+      }
+      if (match === "unknown") {
+        emit({ type: "retailer", result: { retailer: result.retailer, status: "unverified", extra: result.extra,
+          listing: { url: result.observation.url, title: result.observation.identity.name, price: result.observation.offer.price ?? undefined },
+          reason: "Model listed. Exact variant and delivery to this PIN are unverified." } });
+        return;
+      }
+      result = { ...resultFor(result.retailer, result.observation, observation.identity), extra: result.extra };
+    }
+    emit({ type: "retailer", result });
+  };
   show(source);
   if (!process.env.SPIDRA_API_KEY || stored) {
     await checkRetailers(source, only, cached, signal, end, pin, result => publish(result, source));
@@ -272,14 +345,18 @@ export async function compare(url: string, only: string | undefined, signal: Abo
         return;
       }
       buffered.push(result);
-      if (result.observation) emit({ type: "retailer", result: {
+        if (result.observation || result.listing) emit({ type: "retailer", result: {
         ...result, status: "unverified", reason: "Retailer variant found. Checking the Amazon listing.",
       } });
     }) : null;
   const verified = await live ?? source;
-  const canReuse = task && (verified === source || compareIdentity(source.identity, verified.identity) === "match");
+  const relation = compareIdentity(source.identity, verified.identity);
+  const sameModel = source.identity.model && source.identity.model === verified.identity.model
+    && source.identity.category === verified.identity.category
+    && normalized(source.identity.brand ?? "") === normalized(verified.identity.brand ?? "");
+  const canReuse = task && (verified === source || relation === "match" || (relation === "unknown" && sameModel));
   if (!canReuse) early.abort();
-  if (verified !== source) show(verified, !!task && !canReuse);
+  if (verified !== source) show(verified, !!task && relation !== "match");
   if (canReuse) {
     approved = verified;
     for (const result of buffered) publish(result, verified);

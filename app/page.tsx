@@ -8,7 +8,7 @@ const timestamp = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeSt
 const statuses = {
   in_stock: "In stock",
   out_of_stock: "Out of stock",
-  not_listed: "Not listed",
+  not_listed: "No exact match found",
   not_deliverable: "Doesn’t deliver here",
   unverified: "Couldn’t verify",
 };
@@ -56,6 +56,40 @@ function AmazonCard({ source, loading }: { source: Observation; loading: boolean
   );
 }
 
+function RetailerEvidence({ result }: { result: Result }) {
+  const { observation, listing, similar } = result;
+  return (
+    <>
+      {observation && (
+        <div className="card-footer">
+          <a href={observation.url} target="_blank" rel="noreferrer">Open product <span aria-hidden="true">↗</span></a>
+          <span className="detail">{timestamp.format(new Date(observation.offer.checkedAt))} IST</span>
+        </div>
+      )}
+      {listing && !observation && (
+        <div className="card-footer">
+          <a href={listing.url} target="_blank" rel="noreferrer">Open retailer listing <span aria-hidden="true">↗</span></a>
+          {listing.price !== undefined && <span className="detail">Listed at {money.format(listing.price / 100)}</span>}
+        </div>
+      )}
+      {!!similar?.length && (
+        <div className="similar">
+          <h4>Similar products on Flipkart</h4>
+          <ul>{similar.map(item => (
+            <li key={item.url}><a href={item.url} target="_blank" rel="noreferrer">{item.title} <span aria-hidden="true">↗</span></a></li>
+          ))}</ul>
+        </div>
+      )}
+    </>
+  );
+}
+
+function RetailerStatus({ result, pending }: { result?: Result; pending: boolean }) {
+  if (pending) return <span className="status checking">Checking</span>;
+  if (!result) return null;
+  return <span className={"status " + result.status}>{result.listing ? "Model listed" : statuses[result.status]}</span>;
+}
+
 function Card({ retailer, result, pending, source, onRetry }: {
   retailer: Retailer; result?: Result; pending: boolean; source: Observation; onRetry?: () => void;
 }) {
@@ -67,19 +101,13 @@ function Card({ retailer, result, pending, source, onRetry }: {
     <article className="card retailer-card" aria-busy={pending}>
       <div className="retailer-head">
         <h3>{retailer.name}</h3>
-        {pending ? <span className="status checking">Checking</span>
-          : result && <span className={"status " + result.status}>{statuses[result.status]}</span>}
+        <RetailerStatus result={result} pending={pending} />
       </div>
       {observed && <Price observation={observed} />}
       {delta !== null && <p className="detail">{delta === 0 ? "Same total as Amazon"
         : money.format(Math.abs(delta) / 100) + (delta < 0 ? " less than Amazon" : " more than Amazon")}</p>}
       {result?.reason && <p className="detail">{result.reason}</p>}
-      {observed && (
-        <div className="card-footer">
-          <a href={observed.url} target="_blank" rel="noreferrer">Open product <span aria-hidden="true">↗</span></a>
-          <span className="detail">{timestamp.format(new Date(observed.offer.checkedAt))} IST</span>
-        </div>
-      )}
+      {result && <RetailerEvidence result={result} />}
       {result?.status === "unverified" && onRetry && (
         <button className="retry" type="button" onClick={onRetry} disabled={pending}>Retry {retailer.name}</button>
       )}
