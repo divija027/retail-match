@@ -4,7 +4,7 @@ import { amazonShortUrl, amazonUrl, compareIdentity, FLIPKART, productUrl, resul
 import { applyModelEvidence, rank } from "../lib/models.ts";
 import { categoryOf, parseProduct } from "../lib/parse.ts";
 import { compare } from "../lib/compare.ts";
-import { googleIndia, resolveAmazonLink } from "../lib/providers.ts";
+import { resolveAmazonLink, search } from "../lib/providers.ts";
 import { parseSpidra } from "../lib/spidra.ts";
 
 const tv: Identity = {
@@ -64,27 +64,41 @@ test("only one Amazon India URL can be submitted", () => {
   assert.equal(amazonUrl(first.replace("https://", "") + "/" + second.replace("https://", "")), null);
 });
 
-test("Google retailer queries use India localization with the configured provider", async t => {
-  const env = { spidra: process.env.SPIDRA_API_KEY, serper: process.env.SERPER_API_KEY };
-  process.env.SPIDRA_API_KEY = "test-key";
-  delete process.env.SERPER_API_KEY;
+test("retailer queries use Firecrawl with India localization", async t => {
+  const previous = process.env.FIRECRAWL_API_KEY;
+  const previousTiny = process.env.TINYFISH_API_KEY;
+  process.env.FIRECRAWL_API_KEY = "test-key";
+  process.env.TINYFISH_API_KEY = "fallback-key";
   t.after(() => {
-    for (const [key, value] of [["SPIDRA_API_KEY", env.spidra], ["SERPER_API_KEY", env.serper]] as const) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
+    if (previous === undefined) delete process.env.FIRECRAWL_API_KEY;
+    else process.env.FIRECRAWL_API_KEY = previous;
+    if (previousTiny === undefined) delete process.env.TINYFISH_API_KEY;
+    else process.env.TINYFISH_API_KEY = previousTiny;
   });
   const dork = 'site:flipkart.com Havells "BT4001"';
+  let foundExact = true;
   t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
-    assert.equal(new URL(input).pathname, "/api/templates/google-results-from-links/runs");
-    const [link] = JSON.parse(init.body as string).inputs.links;
-    const url = new URL(link);
-    assert.equal(url.hostname, "www.google.com");
-    assert.equal(url.searchParams.get("gl"), "in");
-    assert.equal(url.searchParams.get("q"), dork);
-    return Response.json({ run: { rows: [{ title: "HAVELLS BT4001", url: "https://www.flipkart.com/trimmer/p/itmf6f0ee995ef43" }] } });
+    const endpoint = new URL(input);
+    if (endpoint.hostname === "api.search.tinyfish.ai") {
+      assert.equal(endpoint.searchParams.get("location"), "IN");
+      assert.equal(endpoint.searchParams.get("query"), dork);
+      return Response.json({ results: [{ title: "Havells BT4001 fallback", url: "https://www.flipkart.com/trimmer/p/itm123" }] });
+    }
+    assert.equal(input, "https://api.firecrawl.dev/v2/search");
+    const body = JSON.parse(init.body as string);
+    assert.equal(body.query, dork);
+    assert.equal(body.location, "India");
+    assert.equal(body.country, "IN");
+    return Response.json({ success: true, data: { web: [
+      { title: foundExact ? "HAVELLS BT4001" : "HAVELLS BT4001A",
+        url: "https://www.flipkart.com/trimmer/p/itmf6f0ee995ef43", description: "Beard trimmer" },
+    ] } });
   });
-  assert.equal((await googleIndia(dork, AbortSignal.timeout(2000)))[0]?.title, "HAVELLS BT4001");
+  const [hit] = await search(dork, AbortSignal.timeout(2000));
+  assert.equal(hit?.title, "HAVELLS BT4001");
+  assert.equal(hit?.snippet, "Beard trimmer");
+  foundExact = false;
+  assert.equal((await search(dork, AbortSignal.timeout(2000)))[0]?.title, "Havells BT4001 fallback");
 });
 
 test("active-content schemes and raw markup are rejected at the URL boundary", () => {
@@ -297,7 +311,7 @@ test("Spidra pins the Amazon offer to the requested market, ASIN and delivery lo
 });
 
 test("the boAt dork surfaces the exact official variant, with Spidra confirming Amazon afterward", async t => {
-  const keys = ["SPIDRA_API_KEY", "TINYFISH_API_KEY", "DATABASE_URL", "FIRECRAWL_API_KEY", "SERPER_API_KEY"] as const;
+  const keys = ["SPIDRA_API_KEY", "TINYFISH_API_KEY", "DATABASE_URL", "FIRECRAWL_API_KEY"] as const;
   const original = keys.map(key => process.env[key]);
   t.after(() => keys.forEach((key, i) => {
     if (original[i] === undefined) delete process.env[key];
@@ -401,9 +415,9 @@ test("a blocked Amazon listing can show its indexed title without claiming a pri
 });
 
 test("a home product can return an offer from a discovered retailer", async t => {
-  const keys = ["DATABASE_URL", "FIRECRAWL_API_KEY", "SERPER_API_KEY", "TINYFISH_API_KEY"];
+  const keys = ["DATABASE_URL", "FIRECRAWL_API_KEY", "TINYFISH_API_KEY"];
   const original = keys.map(key => process.env[key]);
-  for (const key of ["DATABASE_URL", "FIRECRAWL_API_KEY", "SERPER_API_KEY"]) delete process.env[key];
+  for (const key of ["DATABASE_URL", "FIRECRAWL_API_KEY"]) delete process.env[key];
   process.env.TINYFISH_API_KEY = "test-key";
   t.after(() => keys.forEach((key, i) => {
     if (original[i] === undefined) delete process.env[key];
@@ -441,7 +455,7 @@ Insulated portable cooler box, with a durable carry handle and large capacity fo
 });
 
 test("an exact Zepto model in the product URL survives a blocked retailer read", async t => {
-  const keys = ["TINYFISH_API_KEY", "FIRECRAWL_API_KEY", "SERPER_API_KEY", "SPIDRA_API_KEY", "DATABASE_URL"] as const;
+  const keys = ["TINYFISH_API_KEY", "FIRECRAWL_API_KEY", "SPIDRA_API_KEY", "DATABASE_URL"] as const;
   const previous = keys.map(key => process.env[key]);
   t.after(() => keys.forEach((key, index) => {
     if (previous[index] === undefined) delete process.env[key];

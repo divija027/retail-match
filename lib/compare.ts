@@ -5,7 +5,7 @@ import {
 } from "./domain.ts";
 import { enrich, rank } from "./models.ts";
 import { indexedAmazonProduct, modelFromTitle, parseProduct, type ProductPage } from "./parse.ts";
-import { boatRead, catalogRead, fireRead, googleIndia, search, tinyRead, within, type SearchHit } from "./providers.ts";
+import { boatRead, catalogRead, fireRead, search, tinyRead, within, type SearchHit } from "./providers.ts";
 import { spidraRead } from "./spidra.ts";
 
 const timeLeft = (end: number) => end - Date.now();
@@ -125,7 +125,7 @@ async function similarOnFlipkart(source: Identity, hits: SearchHit[], cached: Ca
   const remaining = timeLeft(end);
   const query = similarQuery(source);
   const more = query && remaining > 700
-    ? await search("site:flipkart.com " + query, within(signal, Math.min(2400, remaining)), true).catch(() => []) : [];
+    ? await search("site:flipkart.com " + query, within(signal, Math.min(3600, remaining))).catch(() => []) : [];
   const words = new Set(normalized(query).match(/[a-z]{4,}/g) ?? []);
   if (source.brand) for (const word of normalized(source.brand).split(" ")) words.delete(word);
   const candidates = collection([...more, ...hits], FLIPKART, new Set()).filter(hit => {
@@ -165,18 +165,18 @@ async function checkBatch(hits: SearchHit[], retailer: Retailer, source: Identit
   return { best, possible };
 }
 
-async function lookup(retailer: Retailer, source: Identity, cached: Cache, signal: AbortSignal, end: number, pin: string, google: Promise<SearchHit[]>): Promise<Result> {
+async function lookup(retailer: Retailer, source: Identity, cached: Cache, signal: AbortSignal, end: number, pin: string): Promise<Result> {
   const unresolved = { retailer, status: "unverified", reason: "Couldn’t confirm the listing or purchase details within this check." } satisfies Result;
   const { exact, alternate } = searchTerms(source);
   const code = matchCode(source);
-  const searchSignal = within(signal, 3600);
+  const searchSignal = within(signal, 4800);
   const seen = new Set<string>();
   const branches = [[source.brand, exact].filter(Boolean).join(" "), alternate].map(query =>
-    search("site:" + retailer.host + " " + query, searchSignal, true).then(hits => collection(hits, retailer, new Set())));
-  const [[a, b], googleHits] = await Promise.all([Promise.allSettled(branches), google]);
+    search("site:" + retailer.host + " " + query, searchSignal).then(hits => collection(hits, retailer, new Set())));
+  const [a, b] = await Promise.allSettled(branches);
   const exactHits = a.status === "fulfilled" ? a.value : [];
   const alternateHits = b.status === "fulfilled" ? b.value : [];
-  const all = collection([...googleHits, ...exactHits.slice(0, 5), ...alternateHits.slice(0, 5)], retailer, seen);
+  const all = collection([...exactHits.slice(0, 5), ...alternateHits.slice(0, 5)], retailer, seen);
   const hits = all.filter(hit => !conflictingTitle(hit, source))
     .sort((left, right) => Number(exactSnippet(right, code)) - Number(exactSnippet(left, code)));
   const lead = hits[0];
@@ -197,7 +197,7 @@ async function lookup(retailer: Retailer, source: Identity, cached: Cache, signa
   return retailer === FLIPKART && canFinish ? { ...result, similar: await similarOnFlipkart(source, all, cached, signal, end) } : result;
 }
 
-async function extras(source: Identity, primary: Retailer[], cached: Cache, signal: AbortSignal, end: number, pin: string, google: Promise<SearchHit[]>, emit: (result: Result) => void) {
+async function extras(source: Identity, primary: Retailer[], cached: Cache, signal: AbortSignal, end: number, pin: string, emit: (result: Result) => void) {
   const { exact } = searchTerms(source);
   const stores = new Set(primary.map(store => store.host));
   const brand = source.brand ?? "";
@@ -211,15 +211,14 @@ async function extras(source: Identity, primary: Retailer[], cached: Cache, sign
       if (best) emit({ ...best, extra: true });
       return best;
     }) : Promise.resolve(undefined);
-  const scope = within(signal, 3600);
-  const branches = [search([exact, brand, "buy -site:amazon.in", excluded].filter(Boolean).join(" "), scope, true)];
-  if (brandStore) branches.unshift(search("site:" + brandStore.host + " " + exact, scope, true));
+  const scope = within(signal, 4800);
+  const branches = [search([exact, brand, "buy -site:amazon.in", excluded].filter(Boolean).join(" "), scope)];
+  if (brandStore) branches.unshift(search("site:" + brandStore.host + " " + exact, scope));
   const preferred = brandStore === HAVELLS ? [HAVELLS, ZEPTO, BLINKIT] : brandStore ? [brandStore] : [];
   if (brandStore === HAVELLS) {
-    for (const retailer of [ZEPTO, BLINKIT]) branches.push(search("site:" + retailer.host + " " + exact, scope, true));
+    for (const retailer of [ZEPTO, BLINKIT]) branches.push(search("site:" + retailer.host + " " + exact, scope));
   }
-  const [branchesFound, googleHits] = await Promise.all([Promise.allSettled(branches), google]);
-  const hits = [...googleHits, ...branchesFound.flatMap(branch => branch.status === "fulfilled" ? branch.value : [])];
+  const hits = (await Promise.allSettled(branches)).flatMap(branch => branch.status === "fulfilled" ? branch.value : []);
   const code = matchCode(source);
   const groups = new Map<Retailer, SearchHit[]>();
   const seen = new Set<string>();
@@ -261,18 +260,13 @@ async function checkRetailers(source: Observation, only: string | undefined, cac
   }
   const deadline = Math.min(end, Date.now() + DEADLINE_MS);
   const budget = within(signal, Math.max(1, timeLeft(deadline)));
-  const { exact } = searchTerms(source.identity);
-  const sites = only ? "site:" + only : normalized(source.identity.brand ?? "") === "havells"
-    ? "(site:flipkart.com OR site:havells.com OR site:zepto.com OR site:blinkit.com)" : "-site:amazon.in";
-  const google = googleIndia([exact, source.identity.brand, sites].filter(Boolean).join(" "),
-    within(budget, 4000)).catch(() => []);
   const tasks = targets.map(async retailer => {
-    const result = await lookup(retailer, source.identity, cached, budget, deadline, pin, google).catch(() => ({
+    const result = await lookup(retailer, source.identity, cached, budget, deadline, pin).catch(() => ({
       retailer, status: "unverified" as const, reason: "The retailer check did not finish. Try again.",
     }));
     emit(result);
   });
-  if (!only) tasks.push(extras(source.identity, retailers, cached, budget, deadline, pin, google, emit).catch(() => {}));
+  if (!only) tasks.push(extras(source.identity, retailers, cached, budget, deadline, pin, emit).catch(() => {}));
   await Promise.allSettled(tasks);
 }
 

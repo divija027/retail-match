@@ -46,8 +46,7 @@ export async function POST(request: Request) {
   }
   const url = direct ?? (short && await resolveAmazonLink(short, within(request.signal, 1800)).catch(() => null));
   if (!url) return Response.json({ error: "Couldn’t open the share link. Paste the full Amazon India product link." }, { status: 400 });
-  if ((!process.env.TINYFISH_API_KEY && !process.env.TAVILY_API_KEY)
-    || (!process.env.TINYFISH_API_KEY && !process.env.FIRECRAWL_API_KEY)) {
+  if (!process.env.TINYFISH_API_KEY && !process.env.FIRECRAWL_API_KEY) {
     return Response.json({ error: "The comparison service needs its search and fetch credentials." }, { status: 503 });
   }
   const abort = new AbortController();

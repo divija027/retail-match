@@ -40,45 +40,55 @@ async function data(response: Response): Promise<unknown> {
   return await response.json();
 }
 
-export async function search(query: string, signal: AbortSignal, google = false): Promise<SearchHit[]> {
-  const serper = google && process.env.SERPER_API_KEY;
-  if (serper) {
-    const response = await fetch("https://google.serper.dev/search", {
-      method: "POST", headers: { "X-API-KEY": serper, "Content-Type": "application/json" },
-      body: JSON.stringify({ q: query, gl: "in", hl: "en", num: 10 }), signal,
-    });
-    const parsed = z.object({ organic: z.array(searchHit.extend({ url: z.string().optional(), link: z.string() })).default([]) }).parse(await data(response));
-    return parsed.organic.map(hit => ({ ...hit, url: hit.link }));
+async function fireSearch(query: string, key: string, signal: AbortSignal): Promise<SearchHit[]> {
+  const response = await fetch("https://api.firecrawl.dev/v2/search", {
+    method: "POST", headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+    body: JSON.stringify({ query, location: "India", country: "IN", sources: ["web"], limit: 10, timeout: 2300 }),
+    signal: within(signal, 2500),
+  });
+  const result = z.object({ success: z.literal(true),
+    data: z.object({ web: z.array(searchHit.extend({ description: z.string().optional() })).max(50).default([]) }),
+  }).parse(await data(response));
+  return result.data.web.map(({ url, title, snippet, description }) => ({
+    url, title, snippet: description ?? snippet,
+  }));
+}
+
+export async function search(query: string, signal: AbortSignal): Promise<SearchHit[]> {
+  const firecrawl = process.env.FIRECRAWL_API_KEY;
+  let preferred: SearchHit[] | null = null;
+  if (firecrawl) {
+    preferred = await fireSearch(query, firecrawl, signal).catch(() => null);
+    const exact = query.match(/"([^"]{3,120})"/)?.[1];
+    const token = exact && normalized(exact).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const model = token && new RegExp("(?:^|[^a-z0-9])" + token + "(?=$|[^a-z0-9])", "i");
+    if (preferred?.some(hit => !model || model.test(normalized(hit.title + " " + hit.url.replace(/[-_/]/g, " "))))) {
+      return preferred;
+    }
   }
   const token = process.env.TINYFISH_API_KEY;
   if (token) {
     const url = new URL("https://api.search.tinyfish.ai/");
     url.search = new URLSearchParams({ query, location: "IN", language: "en" }).toString();
-    const response = await fetch(url, { headers: { "X-API-Key": token }, signal });
-    return searchData.parse(await data(response)).results;
+    try {
+      const response = await fetch(url, { headers: { "X-API-Key": token }, signal });
+      return [...searchData.parse(await data(response)).results, ...(preferred ?? [])];
+    } catch (error) {
+      if (preferred) return preferred;
+      throw error;
+    }
   }
   const tavily = process.env.TAVILY_API_KEY;
-  if (!tavily) throw new Error("search provider not configured");
+  if (!tavily) {
+    if (preferred) return preferred;
+    throw new Error("search provider unavailable");
+  }
   const response = await fetch("https://api.tavily.com/search", {
     method: "POST", headers: { Authorization: "Bearer " + tavily, "Content-Type": "application/json" },
     body: JSON.stringify({ query, country: "India", search_depth: "basic", max_results: 10 }), signal,
   });
   const payload = z.object({ results: z.array(z.object({ url: z.string(), title: z.string(), content: z.string() })) }).parse(await data(response));
-  return payload.results.map(hit => ({ ...hit, snippet: hit.content }));
-}
-
-export async function googleIndia(query: string, signal: AbortSignal): Promise<SearchHit[]> {
-  if (process.env.SERPER_API_KEY) return search(query, signal, true);
-  const key = process.env.SPIDRA_API_KEY;
-  if (!key) return [];
-  const link = "https://www.google.com/search?" + new URLSearchParams({ q: query, gl: "in", hl: "en" });
-  const response = await fetch("https://api.spidra.io/api/templates/google-results-from-links/runs", {
-    method: "POST", headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
-    body: JSON.stringify({ inputs: { links: [link] }, wait: true }), signal,
-  });
-  if (response.status !== 200) return [];
-  const result = z.object({ run: z.object({ rows: z.array(searchHit).max(50).optional() }) }).parse(await data(response));
-  return result.run.rows ?? [];
+  return [...payload.results.map(hit => ({ ...hit, snippet: hit.content })), ...(preferred ?? [])];
 }
 
 function validReturnedUrl(original: string, returned: string, retailer?: Retailer) {

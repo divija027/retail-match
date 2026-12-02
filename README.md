@@ -19,7 +19,7 @@ Spidra requests the Amazon listing and applies the checked PIN. An exact-ASIN se
 
 ## Run locally
 
-Use Node.js 22 or newer and pnpm. Copy `.env.example` to `.dev.vars` and set `SPIDRA_API_KEY` for Amazon and `TINYFISH_API_KEY` for discovery and other retailer page reads. Google retailer queries use India localization through Serper when `SERPER_API_KEY` is configured. The app can also request Google results through Spidra within the retailer deadline, alongside TinyFish's India-localized search.
+Use Node.js 22 or newer and pnpm. Copy `.env.example` to `.dev.vars`. Set `SPIDRA_API_KEY` for Amazon, `FIRECRAWL_API_KEY` for Firecrawl Search with India localization, and `TINYFISH_API_KEY` for retailer page reads and fallback discovery. The fallback also uses India localization.
 
 ```sh
 pnpm install
@@ -29,6 +29,7 @@ pnpm lint
 pnpm test:run
 pnpm build
 pnpm exec wrangler secret put SPIDRA_API_KEY --name retail-match
+pnpm exec wrangler secret put FIRECRAWL_API_KEY --name retail-match
 ```
 
 Set `DATABASE_URL` to a Neon connection string after applying [the cache schema](db/001_cache.sql). Live checks also work during a cache outage. Offer records expire after two minutes and source identity after a day. The database stores only parsed observations and ranking scores.
