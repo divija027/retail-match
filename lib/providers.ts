@@ -82,14 +82,18 @@ function validReturnedUrl(original: string, returned: string, retailer?: Retaile
   return actual && matchesHost(actual, "amazon.in") && amazonUrl(returned)?.split("?")[0] === original.split("?")[0];
 }
 
-export async function tinyRead(url: string, signal: AbortSignal, retailer?: Retailer): Promise<ProductPage | null> {
+async function tinyPageAt(url: string, signal: AbortSignal) {
   const token = process.env.TINYFISH_API_KEY;
   if (!token) return null;
   const response = await fetch("https://api.fetch.tinyfish.ai", {
     method: "POST", headers: { "X-API-Key": token, "Content-Type": "application/json" },
     body: JSON.stringify({ urls: [url], format: "markdown", per_url_timeout_ms: 4500 }), signal,
   });
-  const item = tinyPage.parse(await data(response)).results[0];
+  return tinyPage.parse(await data(response)).results[0];
+}
+
+export async function tinyRead(url: string, signal: AbortSignal, retailer?: Retailer): Promise<ProductPage | null> {
+  const item = await tinyPageAt(url, signal);
   if (!item || !validReturnedUrl(url, item.final_url ?? item.url, retailer)) return null;
   return { url, title: item.title ?? "", text: item.text };
 }
@@ -108,6 +112,17 @@ export async function fireRead(url: string, signal: AbortSignal, retailer?: Reta
   return { url, title: result.metadata.title ?? "", text: result.markdown };
 }
 
+async function boatProduct(ajax: URL, signal: AbortSignal): Promise<unknown> {
+  const direct = await fetch(ajax, {
+    headers: { "Accept-Language": "en-IN", Accept: "application/json" }, redirect: "error", signal: within(signal, 1600),
+  }).then(data).catch(() => null);
+  if (direct) return direct;
+  const page = await tinyPageAt(ajax.href, signal);
+  const destination = page && URL.parse(page.final_url ?? page.url);
+  if (!destination || !matchesHost(destination, BOAT.host) || destination.pathname !== ajax.pathname) return null;
+  return JSON.parse(page.text.replace(/\\([_*|])/g, "$1"));
+}
+
 export async function boatRead(input: string, source: Identity, signal: AbortSignal): Promise<Observation | null> {
   const canonical = productUrl(input, BOAT);
   if (!canonical || (!source.colour && !source.productCode)) return null;
@@ -115,16 +130,16 @@ export async function boatRead(input: string, source: Identity, signal: AbortSig
   const ajax = new URL(url);
   ajax.pathname += ".js";
   ajax.search = "?country=IN&currency=INR";
-  const res = await fetch(ajax, { headers: { "Accept-Language": "en-IN" }, redirect: "error", signal });
-  if (!res.ok) return null;
-  const product = z.object({
+  const parsed = z.object({
     title: z.string().max(500),
     options: z.array(z.object({ name: z.string(), position: z.number().int().min(1).max(3) })).max(3),
     variants: z.array(z.object({
       id: z.number().int().positive(), options: z.array(z.string().max(160)).max(3),
       barcode: z.string().max(30).nullish(), price: z.number().int().nonnegative(), available: z.boolean(),
     })).max(250),
-  }).parse(await res.json());
+  }).safeParse(await boatProduct(ajax, signal));
+  if (!parsed.success) return null;
+  const product = parsed.data;
   const option = product.options.find(value => /^colou?r$/i.test(value.name));
   const matches = product.variants.filter(variant => {
     const colour = option && variant.options[option.position - 1];

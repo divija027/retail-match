@@ -109,7 +109,7 @@ async function checkBatch(hits: SearchHit[], retailer: Retailer, source: Identit
   let best: Result | undefined;
   await Promise.all(hits.map(async hit => {
     const observation = await (retailer === BOAT
-      ? boatRead(hit.url, source, within(signal, 2700))
+      ? boatRead(hit.url, source, within(signal, 5000))
       : observe(hit.url, cached, signal, end, pin, retailer, source.size)).catch(() => null);
     if (!observation) {
       unknown = true;
@@ -165,6 +165,13 @@ async function extras(source: Identity, primary: Retailer[], cached: Cache, sign
   const excluded = Array.from(stores, host => "-site:" + host).join(" ");
   const brandStore = normalized(brand) === "boat" ? BOAT : normalized(brand) === "samsung"
     ? EXTRA_STORES.find(store => store.host === "samsung.com") : undefined;
+  const modelSlug = source.model && normalized(source.model).match(/^airdopes\s+[a-z0-9 ]+$/i)?.[0].replace(/ /g, "-");
+  const guess = brandStore === BOAT && modelSlug ? "https://www.boat-lifestyle.com/products/boat-" + modelSlug : null;
+  const direct = guess ? checkBatch([{ url: guess, title: source.model ?? "", snippet: "" }], BOAT, source, cached, signal, end, pin)
+    .then(({ best }) => {
+      if (best) emit({ ...best, extra: true });
+      return best;
+    }) : Promise.resolve(undefined);
   const scope = within(signal, 3600);
   const branches = [search([exact, brand, "buy -site:amazon.in", excluded].filter(Boolean).join(" "), scope, true)];
   if (brandStore) branches.unshift(search("site:" + brandStore.host + " " + exact, scope, true));
@@ -176,11 +183,14 @@ async function extras(source: Identity, primary: Retailer[], cached: Cache, sign
     if (conflictingTitle(hit, source)) continue;
     const retailer = EXTRA_STORES.find(store => !stores.has(store.host) && productUrl(hit.url, store));
     if (!retailer) continue;
+    if (guess && retailer === BOAT && listingKey(hit.url) === listingKey(guess)) continue;
     const candidates = collection([hit], retailer, seen);
     if (candidates.length) groups.set(retailer, [...(groups.get(retailer) ?? []), ...candidates]);
   }
+  const confirmed = await direct;
+  if (confirmed) groups.delete(BOAT);
   const chosen = [...groups].sort(([left, a], [right, b]) => Number(right === brandStore) - Number(left === brandStore)
-    || Number(b.some(hit => exactSnippet(hit, code))) - Number(a.some(hit => exactSnippet(hit, code)))).slice(0, 2);
+    || Number(b.some(hit => exactSnippet(hit, code))) - Number(a.some(hit => exactSnippet(hit, code)))).slice(0, confirmed ? 1 : 2);
   await Promise.all(chosen.map(async ([retailer, candidates]) => {
     if (timeLeft(end) < 900 || signal.aborted) return;
     candidates.sort((a, b) => Number(exactSnippet(b, code)) - Number(exactSnippet(a, code)));

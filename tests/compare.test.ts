@@ -269,6 +269,14 @@ test("the boAt dork surfaces the exact official variant, with Spidra confirming 
   process.env.TINYFISH_API_KEY = "test-key";
   for (const key of keys.slice(2)) delete process.env[key];
   const store = "https://www.boat-lifestyle.com/products/boat-airdopes-plus-222";
+  const storefront = {
+    title: "boAt Airdopes Plus 222 | Wireless Earbuds",
+    options: [{ name: "Color", position: 1 }],
+    variants: [
+      { id: 123, options: ["Ivory White"], barcode: "8905650132502", price: 99900, available: true },
+      { id: 124, options: ["Carbon Black"], barcode: "8905650132496", price: 79900, available: false, option_backup: "black" },
+    ],
+  };
   const queries: string[] = [];
   t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit) => {
     const endpoint = new URL(input);
@@ -278,19 +286,16 @@ test("the boAt dork surfaces the exact official variant, with Spidra confirming 
     }
     if (endpoint.host === "api.spidra.io") return Response.json({ status: "completed", result: { content: nativeEarbuds } });
     if (endpoint.host === "api.fetch.tinyfish.ai") {
-      assert.deepEqual(JSON.parse(init.body as string).urls, [earbudsUrl]);
+      const urls = JSON.parse(init.body as string).urls;
+      if (urls[0] === store + ".js?country=IN&currency=INR") return Response.json({ results: [
+        { url: urls[0], text: JSON.stringify(storefront).replace(/_/g, "\\_") },
+      ] });
+      assert.deepEqual(urls, [earbudsUrl]);
       return Response.json({ results: [{ url: earbudsUrl, title: "Amazon.in", text: "Amazon navigation ".repeat(15) }] });
     }
     if (endpoint.host === "www.boat-lifestyle.com") {
       assert.equal(endpoint.pathname, "/products/boat-airdopes-plus-222.js");
-      return Response.json({
-        title: "boAt Airdopes Plus 222 | Wireless Earbuds",
-        options: [{ name: "Color", position: 1 }],
-        variants: [
-          { id: 123, options: ["Ivory White"], barcode: "8905650132502", price: 99900, available: true },
-          { id: 124, options: ["Carbon Black"], barcode: "8905650132496", price: 79900, available: false },
-        ],
-      });
+      return new Response(null, { status: 403 });
     }
     const query = endpoint.searchParams.get("query") ?? "";
     queries.push(query);
