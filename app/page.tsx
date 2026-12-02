@@ -245,8 +245,8 @@ export default function Home() {
           <AmazonCard source={source} />
           <section aria-labelledby="comparison-title">
             <h2 className="section-heading" id="comparison-title">Matching listings</h2>
-            {loading && <p className="feedback" role="status">Checking the top search results…</p>}
-            {!loading && !error && matches.length === 0 && <p className="feedback">No exact matches verified in the first five search results.</p>}
+            {loading && <p className="feedback" role="status">Checking Flipkart and the top search results…</p>}
+            {!loading && !error && matches.length === 0 && <p className="feedback">No exact matches verified in the search results.</p>}
             {matches.length > 0 && (
               <div className="cards">{matches.map(result => (
                 <Card key={result.observation.url} result={result} source={source} />

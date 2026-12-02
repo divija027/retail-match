@@ -1,6 +1,6 @@
 # 0001. Require product-page evidence for exact matches
 
-Search results can include similar products, accessories and different variants. An LLM creates one query from the Amazon product details. Firecrawl provides the first five web results for India. The app reads those retailer pages in parallel and uses their product evidence to decide which matches to display.
+Search results can include similar products, accessories and different variants. An LLM creates one query from the Amazon product details. Firecrawl provides the first five web results for India and the first five results of a dedicated Flipkart search. The app checks each distinct retailer listing in parallel and uses its product evidence to decide which matches to display.
 
 The matcher compares the full manufacturer model or style code and required variant fields. It checks details such as TV screen size, phone memory and the selected size for fashion availability. A checksum-validated GTIN or ISBN can establish identity when variant evidence agrees. Missing or conflicting identity evidence leaves the listing out of the results.
 

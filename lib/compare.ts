@@ -77,12 +77,16 @@ export async function compare(url: string, signal: AbortSignal, emit: Emit, pin 
 
   const scope = within(signal, DEADLINE_MS);
   const query = await productQuery(source.identity, scope);
-  const urls = await search(query, scope).catch(() => null);
-  if (!urls) {
+  const [web, flipkart] = await Promise.all([
+    search(query, scope).catch(() => null),
+    search("site:" + FLIPKART.host + " " + query, scope).catch(() => null),
+  ]);
+  if (!web && !flipkart) {
     emit({ type: "error", message: "Couldn’t search for retailer listings. Try again." });
     return;
   }
 
+  const urls = [...(web ?? []), ...(flipkart ?? []).filter(hit => retailerFromSearch(hit) === FLIPKART)];
   const seen = new Set<string>();
   await Promise.all(urls.map(async (hit, position) => {
     const retailer = retailerFromSearch(hit);

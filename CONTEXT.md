@@ -1,7 +1,7 @@
 # Retail Match
 
 - **Source product** is the exact Amazon India variant the shopper links to.
-- **Candidate** is a page from the first five India-localized Firecrawl results.
+- **Candidate** is a page from the first five India-localized web results or the first five results of the dedicated Flipkart search.
 - **Public model name** is the name shoppers can search for, such as Power Play NXT. The manufacturer SKU can identify a specific variant of that model.
 - **Local product code** is a manufacturer's market-specific identifier, such as Casio's `D011`. It can identify the same watch across retailer model spellings.
 - **Exact match** is a candidate with the same brand, full manufacturer model or style code, and the required category or variant attributes. For general products, a barcode or ISBN can establish identity when variant evidence agrees.

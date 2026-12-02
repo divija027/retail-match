@@ -336,9 +336,10 @@ test("a Casio comparison finds the public model, keeps Amazon’s page price and
   assert.equal(source?.offer.stock, "out_of_stock");
   assert.equal(source?.offer.price, null);
   assert.equal(source?.offer.pagePrice, 189300);
-  assert.equal(queries.length, 1);
+  assert.equal(queries.length, 2);
   assert.match(queries[0], /A-158WA-1Q.*D011/);
   assert.doesNotMatch(queries[0], /451252|site:/);
+  assert.equal(queries[1], "site:flipkart.com " + queries[0]);
   const results = events.filter(e => e.type === "retailer").map(e => e.result);
   assert.ok(!results.some(result => result.observation.url === accessory));
   assert.equal(results.filter(result => result.retailer.host === "flipkart.com").at(-1)?.observation?.offer.price, 119500);
