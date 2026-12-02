@@ -3,7 +3,7 @@ import { normalized, PIN, type Category, type Identity, type Observation } from 
 export type ProductPage = { url: string; title: string; text: string };
 const unavailablePage = /^(?:amazon\.in|site maintenance|just a moment|sorry! something went wrong|page not found|access denied|robot check)$/i;
 
-const brands = /^(?:buy\s+)?(Samsung|Apple|Realme|Redmi|Xiaomi|POCO|Nothing|Motorola|OnePlus|Vivo|OPPO|iQOO|Google|Nokia|Sony|LG|TCL|Hisense|Panasonic|Haier|Acer|Toshiba|Vu|Infinix|Lava|Tecno|Nike|Adidas|Puma|Reebok|Skechers|ASICS|New Balance|U\.S\. Polo Assn\.?|Levi.s|H&M|Decathlon|boAt|Havells)\b/i;
+const brands = /^(?:buy\s+)?(Samsung|Apple|Realme|Redmi|Xiaomi|POCO|Nothing|Motorola|OnePlus|Vivo|OPPO|iQOO|Google|Nokia|Sony|LG|TCL|Hisense|Panasonic|Haier|Acer|Toshiba|Vu|Infinix|Lava|Tecno|Nike|Adidas|Puma|Reebok|Skechers|ASICS|New Balance|U\.S\. Polo Assn\.?|Levi.s|H&M|Decathlon|boAt|Havells|Bombay Shaving Company)\b/i;
 const havellsModel = /\b(?:BT|BG|GS|ST)[ -]?\d{4}[A-Z]{0,2}(?![a-z0-9-])/i;
 
 function clean(line: string) {
@@ -42,6 +42,10 @@ export function modelFromTitle(name: string, category: Category | null): string 
   if (category === "tv") return name.match(/\b(?:[A-Z]{2}\d{2}[A-Z][A-Z0-9]{3,}|(?:K|KD|XR|KDL)-\d{2}[A-Z0-9]{3,}|\d{2}[A-Z]{1,3}\d[A-Z0-9-]{1,})\b/i)?.[0] ?? null;
   if (category === "phone") return name.match(/\b(?:iPhone\s+(?:\d+[a-z]?|SE)(?:\s+(?:Pro Max|Pro|Plus|mini|Air))?|(?:Google\s+)?Pixel\s+\d+[a-z]?(?:\s+(?:Pro XL|Pro|Fold))?|(?:Samsung\s+)?Galaxy\s+[A-Z]\d+[a-z]?(?:\s+(?:FE|Ultra|Plus)|\+)?)(?=\s|[,|()-]|$)/i)?.[0]?.replace(/^(?:Google|Samsung)\s+/i, "") ?? null;
   if (category === "sneakers" || category === "apparel") return name.match(/\b[A-Z]{2}\d{4}-\d{3}\b/)?.[0] ?? null;
+  if (/\btrimmers?\b/i.test(name)) {
+    const powerPlay = name.match(/\b(?:(Combat|Pro|Plus)\s+)?Power Play (?:NXT|Next)(?:\s+(Combat|Pro|Plus))?\b/i);
+    if (powerPlay) return ["Power Play NXT", powerPlay[1] ?? powerPlay[2]].filter(Boolean).join(" ");
+  }
   if (/\b(?:havells|trimmer)\b/i.test(name)) {
     const code = name.match(havellsModel)?.[0];
     if (code) return code.replace(/[ -]/g, "").toUpperCase();
@@ -131,24 +135,28 @@ export function parseIdentity(name: string, lines: string[]): Identity {
   const brand = extractFact(lines, ["Brand", "Brand Name"]) ?? name.match(brands)?.[1] ?? null;
   const modelLabels = ["Item model number", "Model Number", "Model No.", "Manufacturer Part Number", "MPN", "Style Code", "Style Number", "Article Number"];
   const fromTitle = modelFromTitle(name, category);
+  const modelName = fromTitle?.startsWith("Power Play NXT") ? fromTitle : undefined;
   const modelLabel = modelFact(extractFact(lines, modelLabels));
   const groomingCode = brand && normalized(brand) === "havells" && modelLabel?.match(havellsModel)?.[0];
   const model = category === "phone" ? fromTitle ?? modelFact(extractFact(lines, ["Model Name", ...modelLabels]))
     : groomingCode ? groomingCode.replace(/[ -]/g, "").toUpperCase()
+    : modelName ? modelLabel ?? modelName
     : !category && fromTitle ? fromTitle
     : modelLabel ?? fromTitle
       ?? (!category ? modelFact(extractFact(lines, ["Model Name"])) : null);
   const memory = name.match(/\b(\d{1,2})\s*(?:GB)?\s*\+\s*(\d{2,4})\s*GB\b/i);
+  const titleColour = modelName ? name.match(/[-–,(]\s*(black|blue|green|red|grey|gray|white)\b/i)?.[1]
+    : !category && brand && normalized(brand) === "boat"
+      ? name.match(/\(([\w ]*\b(?:black|white|green|blue|pink|grey|gray|red|purple|brown|beige))\)\s*$/i)?.[1] : undefined;
   return {
-    name, category, brand, model,
+    name, category, brand, model, ...(modelName && { modelName }),
     screen: category === "tv" ? inches(extractFact(lines, ["Screen Size in Inches", "Screen Size", "Display Size"])) ?? inches(name) : null,
     ram: category === "phone" ? gb(extractFact(lines, ["RAM", "RAM Memory Installed Size", "RAM Size", "Memory RAM"]))
       ?? gb(name.match(/\b\d{1,2}\s*GB\s*(?=RAM\b)/i)?.[0] ?? null) ?? (memory ? Number(memory[1]) : null) : null,
     storage: category === "phone" ? gb(extractFact(lines, ["Internal Storage", "Memory Storage Capacity", "Storage Capacity", "Storage", "ROM"]))
       ?? (memory ? Number(memory[2]) : gb(name.match(/\b\d{2,4}\s*GB\b|\b\d\s*TB\b/i)?.[0] ?? null)) : null,
     colour: extractFact(lines, ["Colour", "Color", "Colour Name", "Color Name", "Brand Color", "Brand Colour", "Colourway", "Colorway", "Choose your color", "Choose your colour"])
-      ?? (!category && brand && normalized(brand) === "boat"
-        ? name.match(/\(([\w ]*\b(?:black|white|green|blue|pink|grey|gray|red|purple|brown|beige))\)\s*$/i)?.[1] ?? null : null),
+      ?? titleColour ?? null,
     size: readSize(extractFact(lines, ["Selected Size", "Size"])),
     ...(!category && { productCode: standardProductCode(lines), variants: generalVariants(name, lines) }),
   };

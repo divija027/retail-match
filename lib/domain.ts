@@ -12,6 +12,7 @@ export type Identity = {
   category: Category | null;
   brand: string | null;
   model: string | null;
+  modelName?: string;
   screen: number | null;
   ram: number | null;
   storage: number | null;
@@ -31,15 +32,17 @@ export type Offer = {
 };
 
 export type Observation = { url: string; identity: Identity; offer: Offer; evidence?: "search_index" };
-export type Retailer = { host: string; name: string };
+export type Retailer = { host: string; name: string; discovered?: true };
 
 export const FLIPKART = { host: "flipkart.com", name: "Flipkart" };
 export const CROMA = { host: "croma.com", name: "Croma" };
 export const MYNTRA = { host: "myntra.com", name: "Myntra" };
 export const BOAT = { host: "boat-lifestyle.com", name: "boAt" };
+export const BOMBAY = { host: "bombayshavingcompany.com", name: "Bombay Shaving Company" };
 export const HAVELLS = { host: "havells.com", name: "Havells" };
 export const ZEPTO = { host: "zepto.com", name: "Zepto" };
 export const BLINKIT = { host: "blinkit.com", name: "Blinkit" };
+export const BIGBASKET = { host: "bigbasket.com", name: "BigBasket" };
 export const EXTRA_STORES: Retailer[] = [
   CROMA, MYNTRA,
   { host: "reliancedigital.in", name: "Reliance Digital" },
@@ -47,11 +50,11 @@ export const EXTRA_STORES: Retailer[] = [
   { host: "jiomart.com", name: "JioMart" },
   { host: "samsung.com", name: "Samsung" },
   { host: "sathya.store", name: "Sathya" },
-  BOAT,
+  BOAT, BOMBAY,
   HAVELLS, ZEPTO, BLINKIT,
   { host: "ajio.com", name: "AJIO" },
   { host: "nykaa.com", name: "Nykaa" },
-  { host: "bigbasket.com", name: "BigBasket" },
+  BIGBASKET,
   { host: "firstcry.com", name: "FirstCry" },
   { host: "bookswagon.com", name: "Bookswagon" },
 ];
@@ -109,16 +112,31 @@ export function amazonShortUrl(input: string): string | null {
   return url.origin + url.pathname;
 }
 
+export function retailerFromSearch(input: string): Retailer | null {
+  const url = URL.parse(input);
+  if (!url) return null;
+  const known = [FLIPKART, ...EXTRA_STORES].find(store => matchesHost(url, store.host));
+  if (known) return productUrl(input, known) ? known : null;
+  const host = url.hostname.replace(/^www\./, "");
+  const publicHost = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:in|com|co|net|shop|store|org)$/.test(host);
+  if (!publicHost || /(?:^|\.)(?:amazon|google|youtube|facebook|instagram|reddit)\./.test(host)) return null;
+  const retailer: Retailer = { host, name: host, discovered: true };
+  return productUrl(input, retailer) ? retailer : null;
+}
+
 export function productUrl(input: string, retailer: Retailer): string | null {
   const url = URL.parse(input);
   if (!url || !matchesHost(url, retailer.host)) return null;
   const path = url.pathname;
+  if (retailer.discovered && !/^\/(?:products?|p|pd)\/[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*){0,2}\/?$/i.test(path)) return null;
   const pid = url.searchParams.get("pid");
   if (retailer.host === FLIPKART.host && (!/\/p\/itm[a-z0-9]+\/?$/i.test(path) || (/\/p\/itme\/?$/i.test(path) && !pid))) return null;
   if (retailer.host === CROMA.host && !/\/p\/\d+\/?$/i.test(path)) return null;
   if (retailer.host === MYNTRA.host && !/\/\d+\/buy\/?$/i.test(path)) return null;
   if (retailer.host === "samsung.com" && !path.startsWith("/in/")) return null;
   if (retailer.host === "boat-lifestyle.com" && !/^\/products\/[a-z0-9-]+\/?$/i.test(path)) return null;
+  if (retailer === BOMBAY && (!["bombayshavingcompany.com", "www.bombayshavingcompany.com"].includes(url.hostname)
+    || !/^\/products\/[a-z0-9-]+\/?$/i.test(path))) return null;
   if (retailer.host === "ajio.com" && !/\/p\/\d[\w-]*\/?$/i.test(path)) return null;
   if (retailer.host === "nykaa.com" && !/\/p\/\d+\/?$/i.test(path)) return null;
   if (retailer.host === "bigbasket.com" && !/^\/pd\/\d+\/[a-z0-9-]+\/?$/i.test(path)) return null;
@@ -140,7 +158,8 @@ export function listingKey(input: string) {
   const url = new URL(input);
   const host = url.hostname.replace(/^(?:\d+\.)?www\./, "");
   if (host === "flipkart.com") return host + ":" + (url.searchParams.get("pid") ?? url.pathname.match(/\/p\/(itm[a-z0-9]+)/i)?.[1]);
-  if (host === BOAT.host) return host + url.pathname.replace(/\/$/, "");
+  if (host === BOAT.host || host === BOMBAY.host) return host + url.pathname.replace(/\/$/, "");
+  if (host === "bigbasket.com" || host === "bbnow.bigbasket.com") return "bigbasket.com:" + url.pathname.split("/")[2];
   if ([HAVELLS.host, ZEPTO.host, BLINKIT.host].includes(host)) return host + ":" + url.pathname.split("/").filter(Boolean).at(-1);
   return host + url.pathname + url.search;
 }
@@ -157,7 +176,12 @@ function compareGeneral(source: Identity, target: Identity) {
   if (source.brand && target.brand && normalized(source.brand) !== normalized(target.brand)) return "mismatch";
   const sameCode = !!source.productCode && source.productCode === target.productCode;
   if (source.productCode && target.productCode && !sameCode) return "mismatch";
-  if (source.model && target.model && normalized(source.model) !== normalized(target.model)) return "mismatch";
+  const sharedName = source.modelName && target.modelName && normalized(source.modelName) === normalized(target.modelName);
+  const sourceNamed = source.model && source.modelName && normalized(source.model) === normalized(source.modelName);
+  const targetNamed = target.model && target.modelName && normalized(target.model) === normalized(target.modelName);
+  if (source.model && target.model && normalized(source.model) !== normalized(target.model)
+    && !(sharedName && (sourceNamed || targetNamed))) return "mismatch";
+  if (source.modelName && target.modelName && !sharedName) return "mismatch";
   if (source.colour && target.colour && colourName(source.colour) !== colourName(target.colour)) return "mismatch";
   let missingVariant = !!source.colour !== !!target.colour;
   const left = source.variants ?? {};
@@ -170,7 +194,7 @@ function compareGeneral(source: Identity, target: Identity) {
     missingVariant = true;
   }
   if (sameCode) return "match";
-  if (missingVariant || target.category) return "unknown";
+  if (missingVariant || target.category || (sharedName && (sourceNamed || targetNamed) && !(source.colour && target.colour))) return "unknown";
   return source.brand && source.model && target.brand && target.model ? "match" : "unknown";
 }
 

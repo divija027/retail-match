@@ -1,11 +1,12 @@
 import { cache, type Cache } from "./cache.ts";
 import {
-  AMAZON_READ_MS, amazonUrl, BLINKIT, BOAT, compareIdentity, DEADLINE_MS, EXTRA_STORES, FLIPKART, HAVELLS, listingKey, normalized, PIN, productUrl, resultFor, retailersFor, ZEPTO,
+  AMAZON_READ_MS, amazonUrl, BIGBASKET, BLINKIT, BOAT, BOMBAY, compareIdentity, DEADLINE_MS, EXTRA_STORES, FLIPKART, HAVELLS,
+  listingKey, normalized, PIN, productUrl, resultFor, retailerFromSearch, retailersFor, ZEPTO,
   type CompareEvent, type Identity, type ListingLink, type Observation, type Result, type Retailer,
 } from "./domain.ts";
 import { enrich, rank } from "./models.ts";
-import { indexedAmazonProduct, modelFromTitle, parseProduct, type ProductPage } from "./parse.ts";
-import { boatRead, catalogRead, fireRead, search, tinyRead, within, type SearchHit } from "./providers.ts";
+import { indexedAmazonProduct, modelFromTitle, parseIdentity, parseProduct, type ProductPage } from "./parse.ts";
+import { catalogRead, fireRead, search, shopifyRead, tinyRead, within, type SearchHit } from "./providers.ts";
 import { spidraRead } from "./spidra.ts";
 
 const timeLeft = (end: number) => end - Date.now();
@@ -15,8 +16,12 @@ function isComplete(identity: Identity) {
   return compareIdentity(identity, identity) === "match";
 }
 
+function canDiscover(identity: Identity) {
+  return isComplete(identity) || !!(identity.brand && identity.modelName);
+}
+
 function matchCode(source: Identity) {
-  return source.productCode?.replace(/^0+(?=\d{8,}$)/, "") ?? source.model;
+  return source.productCode?.replace(/^0+(?=\d{8,}$)/, "") ?? source.modelName ?? source.model;
 }
 
 function searchTerms(source: Identity) {
@@ -26,7 +31,7 @@ function searchTerms(source: Identity) {
     source.ram ? source.ram + "GB RAM" : null, source.storage ? source.storage + "GB" : null,
     source.colour].filter(Boolean).join(" ");
   const exact = code ? '"' + code + '"' : title;
-  return { exact, alternate: [title, code, variant].filter(Boolean).join(" ").slice(0, 220) };
+  return { exact, title, alternate: [title, code, variant].filter(Boolean).join(" ").slice(0, 220) };
 }
 
 function similarQuery(source: Identity) {
@@ -39,7 +44,7 @@ function similarQuery(source: Identity) {
 }
 
 async function observe(url: string, cached: Cache, signal: AbortSignal, end: number, pin: string, retailer?: Retailer, size?: string | null) {
-  const key = "offer:v3:" + listingKey(url) + ":" + pin + ":" + (size ?? "");
+  const key = "offer:v4:" + listingKey(url) + ":" + pin + ":" + (size ?? "");
   const stored = await cached.get<Observation>(key);
   if (stored) return stored;
   let page: ProductPage | null = await tinyRead(url, within(signal, 4100), retailer).catch(() => null);
@@ -60,7 +65,7 @@ async function observe(url: string, cached: Cache, signal: AbortSignal, end: num
   if (isComplete(observation.identity)) {
     await Promise.all([
       cached.set(key, observation, 120),
-      !retailer ? cached.set("identity:v3:" + listingKey(url), observation.identity, 86_400) : Promise.resolve(),
+      !retailer ? cached.set("identity:v4:" + listingKey(url), observation.identity, 86_400) : Promise.resolve(),
     ]);
   }
   return observation;
@@ -109,19 +114,21 @@ function exactSnippet(hit: SearchHit, model: string | null) {
 }
 
 function conflictingTitle(hit: SearchHit, source: Identity) {
+  if (source.modelName) return compareIdentity(source, parseIdentity(hit.title, [])) === "mismatch";
   if (!source.model || !["boat", "havells"].includes(normalized(source.brand ?? ""))) return false;
   const model = modelFromTitle(hit.title, null);
   return !!model && normalized(model) !== normalized(source.model);
 }
 
 function modelListing(hit: SearchHit, source: Identity, retailer: Retailer): ListingLink | undefined {
+  if (retailer.discovered) return;
   const title = hit.title.trim();
-  const branded = !source.brand || (retailer === HAVELLS && normalized(source.brand) === "havells")
+  const branded = !source.brand || (retailer === HAVELLS && normalized(source.brand) === "havells") || retailer === BOMBAY
     || exactSnippet({ ...hit, snippet: "" }, source.brand);
   const parts = new URL(hit.url).pathname.split("/");
   const slug = retailer === ZEPTO ? parts[2]?.replace(/-/g, " ") ?? ""
     : retailer === FLIPKART ? parts.slice(0, -2).join(" ").replace(/-/g, " ") : "";
-  if (branded && exactSnippet({ ...hit, snippet: slug }, source.model ?? matchCode(source)) && !conflictingTitle(hit, source)) {
+  if (branded && exactSnippet({ ...hit, snippet: slug }, source.modelName ?? source.model ?? matchCode(source)) && !conflictingTitle(hit, source)) {
     return { title: title.slice(0, 200), url: hit.url };
   }
 }
@@ -134,7 +141,7 @@ async function similarOnFlipkart(source: Identity, hits: SearchHit[], cached: Ca
   const words = new Set(normalized(query).match(/[a-z]{4,}/g) ?? []);
   if (source.brand) for (const word of normalized(source.brand).split(" ")) words.delete(word);
   const candidates = collection([...more, ...hits], FLIPKART, new Set()).filter(hit => {
-    if (exactSnippet({ ...hit, snippet: "" }, source.model ?? matchCode(source))) return false;
+    if (exactSnippet({ ...hit, snippet: "" }, source.modelName ?? source.model ?? matchCode(source))) return false;
     const common = new Set((normalized(hit.title.split(/price in india| - buy/i)[0]).match(/[a-z]{4,}/g) ?? [])
       .filter(word => words.has(word)));
     return common.size >= Math.min(words.size, 2) && common.size > 0;
@@ -156,12 +163,12 @@ async function checkBatch(hits: SearchHit[], retailer: Retailer, source: Identit
   let possible: Result | undefined;
   await Promise.all(hits.map(async hit => {
     const catalog = retailer === HAVELLS || retailer === BLINKIT;
-    const observation = await (retailer === BOAT
-      ? boatRead(hit.url, source, within(signal, 5000))
+    const observation = await (retailer === BOAT || retailer === BOMBAY
+      ? shopifyRead(hit.url, retailer, source, within(signal, 5000))
       : catalog ? catalogRead(hit.url, retailer, within(signal, 2900)).catch(() => null)
         .then(found => found ?? observe(hit.url, cached, signal, end, pin, retailer, source.size))
       : observe(hit.url, cached, signal, end, pin, retailer, source.size)).catch(() => null);
-    if (!observation) return;
+    if (!observation || (retailer.discovered && (observation.offer.price === null || observation.offer.stock === "unknown"))) return;
     const match = compareIdentity(source, observation.identity);
     if (match === "unknown") {
       if (catalog && source.model && normalized(source.model) === normalized(observation.identity.model ?? "")) {
@@ -213,11 +220,11 @@ async function lookup(retailer: Retailer, source: Identity, cached: Cache, signa
 }
 
 async function extras(source: Identity, primary: Retailer[], cached: Cache, signal: AbortSignal, end: number, pin: string, emit: (result: Result) => void) {
-  const { exact } = searchTerms(source);
+  const { exact, title } = searchTerms(source);
   const stores = new Set(primary.map(store => store.host));
   const brand = source.brand ?? "";
-  const excluded = Array.from(stores, host => "-site:" + host).join(" ");
-  const brandStore = normalized(brand) === "boat" ? BOAT : normalized(brand) === "havells" ? HAVELLS : normalized(brand) === "samsung"
+  const brandStore = normalized(brand) === "bombay shaving company" ? BOMBAY
+    : normalized(brand) === "boat" ? BOAT : normalized(brand) === "havells" ? HAVELLS : normalized(brand) === "samsung"
     ? EXTRA_STORES.find(store => store.host === "samsung.com") : undefined;
   const modelSlug = source.model && normalized(source.model).match(/^airdopes\s+[a-z0-9 ]+$/i)?.[0].replace(/ /g, "-");
   const guess = brandStore === BOAT && modelSlug ? "https://www.boat-lifestyle.com/products/boat-" + modelSlug : null;
@@ -226,30 +233,37 @@ async function extras(source: Identity, primary: Retailer[], cached: Cache, sign
       if (best) emit({ ...best, extra: true });
       return best;
     }) : Promise.resolve(undefined);
-  const scope = within(signal, 4800);
-  const branches = [search([exact, brand, "buy -site:amazon.in", excluded].filter(Boolean).join(" "), scope)];
+  const scope = within(signal, 7400);
+  const openQueries = new Set([
+    [exact, brand, "India"].filter(Boolean).join(" "),
+    [title, "India"].filter(Boolean).join(" "),
+  ]);
+  const branches = [...openQueries].map(query => search(query, scope, 30));
   if (brandStore) branches.unshift(search("site:" + brandStore.host + " " + exact, scope));
-  const preferred = brandStore === HAVELLS ? [HAVELLS, ZEPTO, BLINKIT] : brandStore ? [brandStore] : [];
+  const preferred = brandStore === HAVELLS ? [HAVELLS, ZEPTO, BLINKIT]
+    : brandStore ? [brandStore, BIGBASKET] : [BIGBASKET];
   if (brandStore === HAVELLS) {
     for (const retailer of [ZEPTO, BLINKIT]) branches.push(search("site:" + retailer.host + " " + exact, scope));
   }
   const hits = (await Promise.allSettled(branches)).flatMap(branch => branch.status === "fulfilled" ? branch.value : []);
   const code = matchCode(source);
-  const groups = new Map<Retailer, SearchHit[]>();
+  const groups = new Map<string, { retailer: Retailer; candidates: SearchHit[] }>();
   const seen = new Set<string>();
   for (const hit of hits) {
     if (conflictingTitle(hit, source)) continue;
-    const retailer = EXTRA_STORES.find(store => !stores.has(store.host) && productUrl(hit.url, store));
-    if (!retailer) continue;
+    const retailer = retailerFromSearch(hit.url);
+    if (!retailer || stores.has(retailer.host)) continue;
+    if (retailer.discovered && (!source.brand || !exactSnippet(hit, source.brand) || !exactSnippet(hit, code))) continue;
     if (guess && retailer === BOAT && listingKey(hit.url) === listingKey(guess)) continue;
     const candidates = collection([hit], retailer, seen);
-    if (candidates.length) groups.set(retailer, [...(groups.get(retailer) ?? []), ...candidates]);
+    if (candidates.length) groups.set(retailer.host, { retailer, candidates: [...(groups.get(retailer.host)?.candidates ?? []), ...candidates] });
   }
   const confirmed = await direct;
-  if (confirmed) groups.delete(BOAT);
-  const chosen = [...groups].sort(([left, a], [right, b]) => Number(preferred.includes(right)) - Number(preferred.includes(left))
-    || Number(b.some(hit => exactSnippet(hit, code))) - Number(a.some(hit => exactSnippet(hit, code)))).slice(0, confirmed ? 2 : 3);
-  await Promise.all(chosen.map(async ([retailer, candidates]) => {
+  if (confirmed) groups.delete(BOAT.host);
+  const chosen = [...groups.values()].sort((a, b) => Number(preferred.includes(b.retailer)) - Number(preferred.includes(a.retailer))
+    || Number(b.candidates.some(hit => exactSnippet(hit, code))) - Number(a.candidates.some(hit => exactSnippet(hit, code)))
+    || Number(!!a.retailer.discovered) - Number(!!b.retailer.discovered)).slice(0, confirmed ? 2 : 3);
+  await Promise.all(chosen.map(async ({ retailer, candidates }) => {
     if (timeLeft(end) < 900 || signal.aborted) return;
     candidates.sort((a, b) => Number(!!modelListing(b, source, retailer)) - Number(!!modelListing(a, source, retailer))
       || Number(exactSnippet(b, code)) - Number(exactSnippet(a, code)));
@@ -267,7 +281,7 @@ async function extras(source: Identity, primary: Retailer[], cached: Cache, sign
 async function checkRetailers(source: Observation, only: string | undefined, cached: Cache, signal: AbortSignal, end: number, pin: string, emit: (result: Result) => void) {
   const retailers = retailersFor(source.identity.category);
   const targets = retailers.filter(store => !only || store.host === only);
-  if (!isComplete(source.identity)) {
+  if (!canDiscover(source.identity)) {
     for (const retailer of targets) {
       emit({ retailer, status: "unverified", reason: "The Amazon listing didn’t provide enough detail to verify the same product here." });
     }
@@ -289,14 +303,14 @@ async function fastAmazon(url: string, pin: string, cached: Cache, signal: Abort
   const source = await observe(url, cached, signal, end, pin)
     ?? (timeLeft(end) > 700 ? await amazonIndex(url, signal) : null);
   if (!source || source.evidence || isComplete(source.identity)) return source;
-  const known = await cached.get<Identity>("identity:v3:" + listingKey(url));
+  const known = await cached.get<Identity>("identity:v4:" + listingKey(url));
   if (known && compareIdentity(known, source.identity) !== "mismatch") source.identity = known;
   return source;
 }
 
 export async function compare(url: string, only: string | undefined, signal: AbortSignal, end: number, emit: Emit, pin = PIN) {
   const cached = cache(signal);
-  const key = "spidra:v1:" + listingKey(url) + ":" + pin;
+  const key = "spidra:v2:" + listingKey(url) + ":" + pin;
   const stored = process.env.SPIDRA_API_KEY ? await cached.get<Observation>(key) : undefined;
   const read = new AbortController();
   const scope = AbortSignal.any([signal, read.signal]);
@@ -346,7 +360,7 @@ export async function compare(url: string, only: string | undefined, signal: Abo
   const early = new AbortController();
   const buffered: Result[] = [];
   let approved: Observation | undefined;
-  const task = isComplete(source.identity)
+  const task = canDiscover(source.identity)
     ? checkRetailers(source, only, cached, AbortSignal.any([signal, early.signal]), end, pin, result => {
       if (early.signal.aborted) return;
       if (approved) {

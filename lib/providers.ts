@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { amazonShortUrl, amazonUrl, BLINKIT, BOAT, HAVELLS, listingKey, matchesHost, normalized, productUrl, type Identity, type Observation, type Retailer } from "./domain.ts";
+import { amazonShortUrl, amazonUrl, BLINKIT, BOAT, BOMBAY, HAVELLS, listingKey, matchesHost, normalized, productUrl, type Identity, type Observation, type Retailer } from "./domain.ts";
 import { parseIdentity, type ProductPage } from "./parse.ts";
 
 const searchHit = z.object({ url: z.string().max(2000), title: z.string().default(""), snippet: z.string().default("") });
@@ -40,25 +40,28 @@ async function data(response: Response): Promise<unknown> {
   return await response.json();
 }
 
-async function fireSearch(query: string, key: string, signal: AbortSignal): Promise<SearchHit[]> {
+async function fireSearch(query: string, key: string, signal: AbortSignal, limit: number): Promise<SearchHit[]> {
   const response = await fetch("https://api.firecrawl.dev/v2/search", {
     method: "POST", headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
-    body: JSON.stringify({ query, location: "India", country: "IN", sources: ["web"], limit: 10, timeout: 2300 }),
+    body: JSON.stringify({ query, location: "India", country: "IN", sources: ["web"], limit, timeout: 2300 }),
     signal: within(signal, 2500),
   });
   const result = z.object({ success: z.literal(true),
     data: z.object({ web: z.array(searchHit.extend({ description: z.string().optional() })).max(50).default([]) }),
   }).parse(await data(response));
-  return result.data.web.map(({ url, title, snippet, description }) => ({
+  return result.data.web.filter(hit => {
+    const url = URL.parse(hit.url);
+    return url?.protocol === "https:" && !/(?:^|\.)google\.(?:com|co\.in)$/.test(url.hostname);
+  }).map(({ url, title, snippet, description }) => ({
     url, title, snippet: description ?? snippet,
   }));
 }
 
-export async function search(query: string, signal: AbortSignal): Promise<SearchHit[]> {
+export async function search(query: string, signal: AbortSignal, limit = 10): Promise<SearchHit[]> {
   const firecrawl = process.env.FIRECRAWL_API_KEY;
   let preferred: SearchHit[] | null = null;
   if (firecrawl) {
-    preferred = await fireSearch(query, firecrawl, signal).catch(() => null);
+    preferred = await fireSearch(query, firecrawl, signal, limit).catch(() => null);
     const exact = query.match(/"([^"]{3,120})"/)?.[1];
     const token = exact && normalized(exact).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const model = token && new RegExp("(?:^|[^a-z0-9])" + token + "(?=$|[^a-z0-9])", "i");
@@ -169,21 +172,24 @@ export async function catalogRead(url: string, retailer: Retailer, signal: Abort
   return null;
 }
 
-async function boatProduct(ajax: URL, signal: AbortSignal): Promise<unknown> {
+async function shopifyProduct(ajax: URL, retailer: Retailer, signal: AbortSignal): Promise<unknown> {
   const direct = await fetch(ajax, {
     headers: { "Accept-Language": "en-IN", Accept: "application/json" }, redirect: "error", signal: within(signal, 1600),
   }).then(data).catch(() => null);
   if (direct) return direct;
   const page = await tinyPageAt(ajax.href, signal);
   const destination = page && URL.parse(page.final_url ?? page.url);
-  if (!destination || !matchesHost(destination, BOAT.host) || destination.pathname !== ajax.pathname) return null;
+  if (!destination || !matchesHost(destination, retailer.host) || destination.pathname !== ajax.pathname) return null;
   return JSON.parse(page.text.replace(/\\([_*|])/g, "$1"));
 }
 
-export async function boatRead(input: string, source: Identity, signal: AbortSignal): Promise<Observation | null> {
-  const canonical = productUrl(input, BOAT);
-  if (!canonical || (!source.colour && !source.productCode)) return null;
-  const url = new URL(new URL(canonical).pathname.replace(/\/$/, ""), "https://www.boat-lifestyle.com");
+export async function shopifyRead(input: string, retailer: Retailer, source: Identity, signal: AbortSignal): Promise<Observation | null> {
+  if (retailer !== BOAT && retailer !== BOMBAY) return null;
+  const canonical = productUrl(input, retailer);
+  if (!canonical) return null;
+  const sku = retailer === BOMBAY && source.model !== source.modelName ? source.model : null;
+  if (!source.colour && !source.productCode && !sku) return null;
+  const url = new URL(new URL(canonical).pathname.replace(/\/$/, ""), "https://www." + retailer.host);
   const ajax = new URL(url);
   ajax.pathname += ".js";
   ajax.search = "?country=IN&currency=INR";
@@ -193,20 +199,24 @@ export async function boatRead(input: string, source: Identity, signal: AbortSig
     variants: z.array(z.object({
       id: z.number().int().positive(), options: z.array(z.string().max(160)).max(3),
       barcode: z.string().max(30).nullish(), price: z.number().int().nonnegative(), available: z.boolean(),
+      sku: z.string().max(140).nullish(),
     })).max(250),
-  }).safeParse(await boatProduct(ajax, signal));
+  }).safeParse(await shopifyProduct(ajax, retailer, signal));
   if (!parsed.success) return null;
   const product = parsed.data;
   const option = product.options.find(value => /^colou?r$/i.test(value.name));
   const matches = product.variants.filter(variant => {
     const colour = option && variant.options[option.position - 1];
+    if (sku && variant.sku) return normalized(sku) === normalized(variant.sku);
     return (variant.barcode && source.productCode === variant.barcode.padStart(14, "0"))
       || (source.colour && colour && normalized(source.colour) === normalized(colour));
   });
   if (matches.length !== 1) return null;
   const [variant] = matches;
-  const colour = option && variant.options[option.position - 1];
-  const facts = ["Brand: boAt", ...(colour ? ["Colour: " + colour] : []), ...(variant.barcode ? ["GTIN: " + variant.barcode] : [])];
+  const sameSku = sku && variant.sku && normalized(sku) === normalized(variant.sku);
+  const colour = (option && variant.options[option.position - 1]) || (sameSku ? source.colour : null);
+  const facts = ["Brand: " + retailer.name, ...(colour ? ["Colour: " + colour] : []),
+    ...(sameSku ? ["Item model number: " + variant.sku] : []), ...(variant.barcode ? ["GTIN: " + variant.barcode] : [])];
   url.searchParams.set("variant", String(variant.id));
   return {
     url: url.toString(), identity: parseIdentity(product.title, facts),

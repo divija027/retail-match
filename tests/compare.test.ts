@@ -35,6 +35,24 @@ test("Havells trimmer model labels resolve without chopping model suffixes", () 
   assert.equal(compareIdentity(exact, different), "mismatch");
 });
 
+test("the public Power Play NXT name remains available alongside the Amazon variant SKU", () => {
+  const url = "https://www.amazon.in/dp/B0D2HFN2N1";
+  const title = "Bombay Shaving Company Power Play NXT Trimmer for Men";
+  const sku = "APPLIANCES_BEARD_TRIMMER_PWR_PLAYNXT_BL";
+  const source = parseSpidra(url, "400001", {
+    asin: "B0D2HFN2N1", marketplace: "amazon.in", url, title, brand: "Bombay Shaving Company",
+    modelNumber: sku, specifications: { Colour: "Blue" },
+  })!.identity;
+  assert.equal(source.model, sku);
+  assert.equal(source.modelName, "Power Play NXT");
+  const listing = (label: string) => parseProduct({ url: "https://www.bigbasket.com/pd/40344198/trimmer/",
+    title: label, text: "# " + label + "\nBrand: Bombay Shaving Company\n"
+      + "The trimmer includes a detachable blade, multiple comb attachments, a charging cable and a product guide.",
+  })!.identity;
+  assert.equal(compareIdentity(source, listing(title + " - Green")), "mismatch");
+  assert.equal(compareIdentity(source, listing(title)), "unknown");
+});
+
 test("share links follow only an Amazon shortener chain that ends at an India product", async t => {
   const link = "https://amzn.in/d/link123";
   assert.equal(amazonShortUrl(link), link);
@@ -426,6 +444,7 @@ test("a home product can return an offer from a discovered retailer", async t =>
   }));
   const amazon = "https://www.amazon.in/dp/B075FBG2MF";
   const store = "https://www.jiomart.com/p/homeandkitchen/aster-cooler-box/123";
+  const other = "https://www.aster-store.in/products/aster-cooler-box-acb-50";
   t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit) => {
     const endpoint = new URL(input);
     if (endpoint.host === "api.fetch.tinyfish.ai") {
@@ -444,6 +463,7 @@ Insulated portable cooler box, with a durable carry handle and large capacity fo
     const query = endpoint.searchParams.get("query") ?? "";
     return Response.json({ results: query.startsWith("site:flipkart") ? [] : [
       { url: store, title: "Aster Cooler Box ACB-50 50 L" },
+      { url: other, title: "Aster Cooler Box ACB-50 50 L" },
     ] });
   });
   const events: CompareEvent[] = [];
@@ -453,6 +473,53 @@ Insulated portable cooler box, with a durable carry handle and large capacity fo
   assert.equal(result?.status, "in_stock");
   assert.equal(result?.observation?.offer.price, 200000);
   assert.equal(result?.extra, true);
+  assert.ok(events.some(event => event.type === "retailer" && event.result.observation?.url === other));
+});
+
+test("open discovery searches the whole web instead of dorking one store at a time", async t => {
+  const keys = ["TINYFISH_API_KEY", "FIRECRAWL_API_KEY", "SPIDRA_API_KEY", "DATABASE_URL"] as const;
+  const previous = keys.map(key => process.env[key]);
+  t.after(() => keys.forEach((key, index) => {
+    if (previous[index] === undefined) delete process.env[key];
+    else process.env[key] = previous[index];
+  }));
+  delete process.env.TINYFISH_API_KEY;
+  delete process.env.SPIDRA_API_KEY;
+  delete process.env.DATABASE_URL;
+  process.env.FIRECRAWL_API_KEY = "test-key";
+  const amazon = "https://www.amazon.in/dp/B0D2HFN2N1";
+  const bigbasket = "https://www.bigbasket.com/pd/40344198/bombay-shaving-company-power-play-nxt-beard-trimmer-90-min-runtime-type-c-charging-1-pc/";
+  const queries: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit) => {
+    const endpoint = new URL(input);
+    if (endpoint.pathname === "/v2/scrape") {
+      return Response.json({ data: { markdown: "", metadata: { statusCode: 404, url: JSON.parse(init.body as string).url } } });
+    }
+    assert.equal(endpoint.hostname, "api.firecrawl.dev");
+    const body = JSON.parse(init.body as string);
+    queries.push(body.query);
+    if (body.query === 'site:amazon.in "B0D2HFN2N1"') return Response.json({ success: true, data: { web: [
+      { url: amazon, title: "Bombay Shaving Company Power Play NXT Trimmer for Men" },
+    ] } });
+    if (body.query.startsWith("site:")) return Response.json({ success: true, data: { web: [
+      { url: "https://www.bombayshavingcompany.com/collections/all-trimmers-bsc", title: "Trimmers" },
+    ] } });
+    if (body.query.includes("-site:")) return Response.json({ success: true, data: { web: [
+      { url: "https://www.google.com/goto?url=opaque", title: "Bombay Shaving Company Power Play NXT Beard Trimmer" },
+    ] } });
+    return Response.json({ success: true, data: { web: [
+      { url: bigbasket, title: "Bombay Shaving Company Power Play NXT Beard Trimmer, 1 pc" },
+    ] } });
+  });
+  const events: CompareEvent[] = [];
+  await compare(amazon, undefined, AbortSignal.timeout(5000), Date.now() + 5000, event => events.push(event));
+  assert.ok(queries.every(query => !query.includes("-site:")));
+  const global = queries.find(query => query.startsWith('"Power Play NXT"'));
+  assert.ok(global && !global.includes("site:"));
+  const found = events.find(event => event.type === "retailer" && event.result.retailer.host === "bigbasket.com");
+  assert.equal(found?.type, "retailer");
+  assert.equal(found.result.extra, true);
+  assert.equal(found.result.listing?.url, bigbasket);
 });
 
 test("an exact Zepto model in the product URL survives a blocked retailer read", async t => {
