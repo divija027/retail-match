@@ -194,7 +194,8 @@ async function lookup(retailer: Retailer, source: Identity, cached: Cache, signa
   const code = matchCode(source);
   const searchSignal = within(signal, 4800);
   const seen = new Set<string>();
-  const branches = [[source.brand, exact].filter(Boolean).join(" "), alternate].map(query =>
+  const brandedExact = retailer === BOMBAY ? exact : [source.brand, exact].filter(Boolean).join(" ");
+  const branches = [brandedExact, alternate].map(query =>
     search("site:" + retailer.host + " " + query, searchSignal).then(hits => collection(hits, retailer, new Set())));
   const [a, b] = await Promise.allSettled(branches);
   const exactHits = a.status === "fulfilled" ? a.value : [];

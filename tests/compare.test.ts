@@ -557,7 +557,7 @@ test("open discovery recovers a missed BigBasket link and verifies the official 
     });
     if (endpoint.pathname !== "/v2/search") return Response.json({ results: [] }, { status: 404 });
     const { query } = JSON.parse(init.body as string);
-    const hits = query.startsWith("site:bigbasket.com") ? [bigbasket] : query.startsWith("site:bombayshavingcompany.com") ? [store]
+    const hits = query.startsWith("site:bigbasket.com") ? [bigbasket] : query === 'site:bombayshavingcompany.com "Power Play NXT"' ? [store]
       : query.startsWith("site:") ? [] : [green, store];
     return Response.json({ success: true, data: { web: hits.map(url => ({ url, title })) } });
   });
