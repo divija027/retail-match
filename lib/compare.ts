@@ -10,12 +10,17 @@ import { spidraRead } from "./spidra.ts";
 
 type Emit = (event: CompareEvent) => void;
 
+function namedEarbuds(source?: Identity) {
+  return !!source?.modelName && /\bearbuds?\b/i.test(source.name);
+}
+
 async function readPage(url: string, pin: string, signal: AbortSignal, retailer?: Retailer, source?: Identity) {
   const watch = source?.category === "watch" && (retailer === MYNTRA || retailer === FLIPKART);
-  const fireFirst = !!process.env.FIRECRAWL_API_KEY && (retailer === CASIO || watch || !process.env.TINYFISH_API_KEY);
+  const localized = watch || (retailer === FLIPKART && namedEarbuds(source));
+  const fireFirst = !!process.env.FIRECRAWL_API_KEY && (retailer === CASIO || localized || !process.env.TINYFISH_API_KEY);
   const second = fireFirst ? tinyRead : fireRead;
   const read = within(signal, retailer === FLIPKART && fireFirst ? 7500 : 4800);
-  const page = await (fireFirst ? fireRead(url, read, retailer, watch ? 120_000 : undefined)
+  const page = await (fireFirst ? fireRead(url, read, retailer, localized ? 120_000 : undefined)
     : tinyRead(url, read, retailer)).catch(() => null);
   const observed = page && parseProduct(page, source?.size, pin);
   if (observed && (!source || compareIdentity(source, observed.identity) === "match")
@@ -76,10 +81,13 @@ export async function compare(url: string, signal: AbortSignal, emit: Emit, pin 
   emit({ type: "source", observation: source });
 
   const scope = within(signal, DEADLINE_MS);
-  const query = await productQuery(source.identity, scope);
+  const { identity } = source;
+  const query = await productQuery(identity, scope);
+  const flipkartQuery = namedEarbuds(identity)
+    ? [identity.brand, identity.modelName, "earbuds", identity.colour].filter(Boolean).join(" ") : query;
   const [web, flipkart] = await Promise.all([
     search(query, scope).catch(() => null),
-    search("site:" + FLIPKART.host + " " + query, scope).catch(() => null),
+    search("site:" + FLIPKART.host + " " + flipkartQuery, scope).catch(() => null),
   ]);
   if (!web && !flipkart) {
     emit({ type: "error", message: "Couldn’t search for retailer listings. Try again." });

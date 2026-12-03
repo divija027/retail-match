@@ -81,3 +81,49 @@ test("unsupported LLM search terms fall back to the product details", async t =>
   const product = parseIdentity("Casio Vintage A-158WA-1Q Digital Watch D011", []);
   assert.equal(await productQuery(product, AbortSignal.timeout(1000)), "Casio A-158WA-1Q D011");
 });
+
+test("the default Flipkart lookup can recover an exact Truke listing alongside the brand store", async t => {
+  const keys = ["FIRECRAWL_API_KEY", "TINYFISH_API_KEY", "SPIDRA_API_KEY", "SARVAM_API_KEY", "DATABASE_URL"] as const;
+  const previous = keys.map(key => process.env[key]);
+  t.after(() => keys.forEach((key, index) => {
+    if (previous[index] === undefined) delete process.env[key];
+    else process.env[key] = previous[index];
+  }));
+  for (const key of keys) delete process.env[key];
+  process.env.FIRECRAWL_API_KEY = "test";
+  process.env.TINYFISH_API_KEY = "test";
+
+  const amazon = "https://www.amazon.in/dp/B0FKBWTWZ8";
+  const brandStore = "https://www.truke.in/product/647d01c0-e6bd-4fcd-a794-ba8a4bd6ed0d";
+  const flipkart = "https://www.flipkart.com/truke-mega-7-earbuds/p/itm8a7f99dd0e073";
+  const featured = "https://1.www.flipkart.com/bn/truke-mega-7-earbuds/p/itm8a7f99dd0e073";
+  const black = "https://www.flipkart.com/truke-mega-7-earbuds-black/p/itmb6b5973bad238";
+  const title = "truke Mega 7 True Wireless Earbuds (Coffee Brown)";
+  const details = "\n\nTrue wireless earbuds with spatial audio, dual pairing and 60 hours of playtime. Includes a charging case, cable, user guide and warranty information.";
+  const queries: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
+    const endpoint = new URL(input);
+    const { query, url, urls } = JSON.parse(String(init?.body));
+    if (endpoint.hostname === "api.fetch.tinyfish.ai") {
+      if (urls[0] === amazon) return Response.json({ results: [{ url: amazon, title,
+        text: "# " + title + "\n\n₹899\n\nBrand: truke\n\nColour: Coffee Brown" + details }] });
+      return Response.json({ results: [] });
+    }
+    if (endpoint.pathname === "/v2/search") {
+      queries.push(query);
+      const hits = query === "truke Mega 7 Coffee Brown" ? [brandStore]
+        : query === "site:flipkart.com truke Mega 7 earbuds Coffee Brown" ? [featured, black] : [];
+      return Response.json({ success: true, data: { web: hits.map(url => ({ url })) } });
+    }
+    if (url !== brandStore && url !== flipkart && url !== black) return new Response(null, { status: 404 });
+    const name = url === brandStore ? "Buy Mega 7 Earbuds | Truke India" : "truke Mega 7 Gaming TWS Earbuds";
+    const colour = url === black ? "Coal Black" : "Coffee brown";
+    return Response.json({ data: { metadata: { url, title: name },
+      markdown: "# " + name + "\n\n₹899\n\nSelected Color:\n\n" + colour + "\n\nColor: Brown" + details } });
+  });
+  const events: CompareEvent[] = [];
+  await compare(amazon, AbortSignal.timeout(2500), event => events.push(event));
+  assert.deepEqual(queries, ["truke Mega 7 Coffee Brown", "site:flipkart.com truke Mega 7 earbuds Coffee Brown"]);
+  const matches = events.filter(event => event.type === "retailer").map(event => event.result.observation.url);
+  assert.deepEqual(matches.sort(), [brandStore, flipkart].sort());
+});
