@@ -96,7 +96,8 @@ test("the default Flipkart lookup can recover an exact Truke listing alongside t
   const amazon = "https://www.amazon.in/dp/B0FKBWTWZ8";
   const brandStore = "https://www.truke.in/product/647d01c0-e6bd-4fcd-a794-ba8a4bd6ed0d";
   const flipkart = "https://www.flipkart.com/truke-mega-7-earbuds/p/itm8a7f99dd0e073";
-  const featured = "https://1.www.flipkart.com/bn/truke-mega-7-earbuds/p/itm8a7f99dd0e073";
+  const variant = flipkart + "?pid=ACCHEJT7UXZGYZJE";
+  const featured = "https://1.www.flipkart.com/bn/truke-mega-7-earbuds/p/itm8a7f99dd0e073?pid=ACCHEJT7UXZGYZJE";
   const black = "https://www.flipkart.com/truke-mega-7-earbuds-black/p/itmb6b5973bad238";
   const title = "truke Mega 7 True Wireless Earbuds (Coffee Brown)";
   const details = "\n\nTrue wireless earbuds with spatial audio, dual pairing and 60 hours of playtime. Includes a charging case, cable, user guide and warranty information.";
@@ -111,11 +112,11 @@ test("the default Flipkart lookup can recover an exact Truke listing alongside t
     }
     if (endpoint.pathname === "/v2/search") {
       queries.push(query);
-      const hits = query === "truke Mega 7 Coffee Brown" ? [brandStore]
+      const hits = query === "truke Mega 7 Coffee Brown" ? [brandStore, flipkart]
         : query === "site:flipkart.com truke Mega 7 earbuds Coffee Brown" ? [featured, black] : [];
       return Response.json({ success: true, data: { web: hits.map(url => ({ url })) } });
     }
-    if (url !== brandStore && url !== flipkart && url !== black) return new Response(null, { status: 404 });
+    if (url !== brandStore && url !== flipkart && url !== variant && url !== black) return new Response(null, { status: 404 });
     const name = url === brandStore ? "Buy Mega 7 Earbuds | Truke India" : "truke Mega 7 Gaming TWS Earbuds";
     const colour = url === black ? "Coal Black" : "Coffee brown";
     return Response.json({ data: { metadata: { url, title: name },
@@ -124,6 +125,6 @@ test("the default Flipkart lookup can recover an exact Truke listing alongside t
   const events: CompareEvent[] = [];
   await compare(amazon, AbortSignal.timeout(2500), event => events.push(event));
   assert.deepEqual(queries, ["truke Mega 7 Coffee Brown", "site:flipkart.com truke Mega 7 earbuds Coffee Brown"]);
-  const matches = events.filter(event => event.type === "retailer").map(event => event.result.observation.url);
+  const matches = events.filter(event => event.type === "retailer").map(event => event.result.observation.url.split("?")[0]);
   assert.deepEqual(matches.sort(), [brandStore, flipkart].sort());
 });

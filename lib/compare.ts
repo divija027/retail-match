@@ -96,6 +96,7 @@ export async function compare(url: string, signal: AbortSignal, emit: Emit, pin 
 
   const urls = [...(web ?? []), ...(flipkart ?? []).filter(hit => retailerFromSearch(hit) === FLIPKART)];
   const seen = new Set<string>();
+  const shownFlipkartItems = new Set<string>();
   await Promise.all(urls.map(async (hit, position) => {
     const retailer = retailerFromSearch(hit);
     if (!retailer) return;
@@ -105,6 +106,12 @@ export async function compare(url: string, signal: AbortSignal, emit: Emit, pin 
     if (seen.has(key)) return;
     seen.add(key);
     const observed = await readRetailer(candidate, retailer, source.identity, pin, cached, scope).catch(() => null);
-    if (observed) emit({ type: "retailer", position, result: resultFor(retailer, observed, source.identity) });
+    if (!observed) return;
+    const item = retailer === FLIPKART ? new URL(observed.url).pathname.match(/\/p\/(itm[a-z0-9]+)\/?$/i)?.[1] : undefined;
+    if (item && item !== "itme") {
+      if (shownFlipkartItems.has(item)) return;
+      shownFlipkartItems.add(item);
+    }
+    emit({ type: "retailer", position, result: resultFor(retailer, observed, source.identity) });
   }));
 }
