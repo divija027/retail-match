@@ -223,3 +223,65 @@ test("the default Flipkart lookup can recover an exact Truke listing alongside t
   const matches = events.filter(event => event.type === "retailer").map(event => event.result.observation.url.split("?")[0]);
   assert.deepEqual(matches.sort(), [brandStore, flipkart].sort());
 });
+
+test("similar listings from the web and Flipkart are a fallback for an empty exact comparison", async t => {
+  const keys = ["FIRECRAWL_API_KEY", "TINYFISH_API_KEY", "SPIDRA_API_KEY", "SARVAM_API_KEY", "DATABASE_URL"] as const;
+  const previous = keys.map(key => process.env[key]);
+  t.after(() => keys.forEach((key, index) => {
+    if (previous[index] === undefined) delete process.env[key];
+    else process.env[key] = previous[index];
+  }));
+  for (const key of keys) delete process.env[key];
+  process.env.FIRECRAWL_API_KEY = "test";
+
+  const amazon = "https://www.amazon.in/dp/B0FKBWTWZ8";
+  const black = "https://www.flipkart.com/truke-mega-7-earbuds-black/p/itmb6b5973bad238";
+  const brown = "https://www.flipkart.com/truke-mega-7-earbuds-brown/p/itm8a7f99dd0e073";
+  const webStore = "https://shop.in/earbuds/truke-mega-8";
+  const accessory = "https://shop.in/earbuds/truke-mega-7-case";
+  const noOffer = "https://shop.in/earbuds/truke-mega-9";
+  const titles: Record<string, [string, string]> = {
+    [amazon]: ["truke Mega 7 True Wireless Earbuds", "Coffee Brown"],
+    [brown]: ["truke Mega 7 True Wireless Earbuds", "Coffee Brown"],
+    [black]: ["truke Mega 7 True Wireless Earbuds", "Coal Black"],
+    [webStore]: ["truke Mega 8 True Wireless Earbuds", "Black"],
+    [accessory]: ["truke Silicone Case for Mega 7 Earbuds", "Coal Black"],
+    [noOffer]: ["truke Mega 9 True Wireless Earbuds", "Red"],
+  };
+  const queries: string[] = [];
+  let includeExact = false;
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
+    const { pathname } = new URL(input);
+    const { query, url } = JSON.parse(String(init?.body));
+    if (pathname === "/v2/search") {
+      queries.push(query);
+      const hits = query.startsWith("site:flipkart.com ")
+        ? [black + "?pid=ACCMEGA7BLACK", ...(includeExact ? [brown] : [])]
+        : [webStore, accessory, noOffer, black];
+      return Response.json({ success: true, data: { web: hits.map(url => ({ url })) } });
+    }
+    const [title, colour] = titles[url.split("?")[0]];
+    const offer = url === noOffer ? "" : "\n\n₹899\n\nIn stock";
+    return Response.json({ data: { metadata: { title, url },
+      markdown: `# ${title}\n\nBrand: truke\n\nColour: ${colour}${offer}\n\nTrue wireless earbuds with spatial audio, dual pairing and 60 hours of playtime. Includes a charging cable, user guide and warranty information.` } });
+  });
+
+  const events: CompareEvent[] = [];
+  await compare(amazon, AbortSignal.timeout(2500), event => events.push(event));
+  assert.deepEqual(events.map(event => event.type), ["source", "similar"]);
+  const suggestions = events.find(event => event.type === "similar")?.results;
+  assert.deepEqual(suggestions?.map(result => [result.retailer.host, result.observation.url.split("?")[0], result.reason]), [
+    ["shop.in", webStore, "Different model · Mega 8"],
+    ["flipkart.com", black, "Different colour · Coal Black"],
+  ]);
+
+  events.length = 0;
+  includeExact = true;
+  await compare(amazon, AbortSignal.timeout(2500), event => events.push(event));
+  assert.deepEqual(events.map(event => event.type), ["source", "retailer"]);
+  assert.equal(events.find(event => event.type === "retailer")?.result.observation.url, brown);
+  assert.deepEqual(queries, [
+    "truke Mega 7 Coffee Brown", "site:flipkart.com truke Mega 7 earbuds Coffee Brown",
+    "truke Mega 7 Coffee Brown", "site:flipkart.com truke Mega 7 earbuds Coffee Brown",
+  ]);
+});

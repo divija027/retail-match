@@ -59,9 +59,9 @@ function AmazonCard({ source }: { source: Observation }) {
   );
 }
 
-function Card({ result, source }: { result: Result; source: Observation }) {
+function Card({ result, source }: { result: Result; source?: Observation }) {
   const { retailer, observation, status, reason } = result;
-  const amazonTotal = verifiedTotal(source.offer);
+  const amazonTotal = verifiedTotal(source?.offer);
   const retailerTotal = status === "in_stock" ? verifiedTotal(observation.offer) : null;
   const delta = amazonTotal !== null && retailerTotal !== null ? retailerTotal - amazonTotal : null;
   return (
@@ -177,6 +177,7 @@ export default function Home() {
   const [checkedPin, setCheckedPin] = useState(PIN);
   const [source, setSource] = useState<Observation>();
   const [results, setResults] = useState<Record<number, Result>>({});
+  const [similar, setSimilar] = useState<Result[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
@@ -190,12 +191,14 @@ export default function Home() {
     setCheckedPin(requestedPin);
     setSource(undefined);
     setResults({});
+    setSimilar([]);
     try {
       await readComparison(url, requestedPin, active.signal, event => {
         if (event.type === "source") setSource(event.observation);
         if (event.type === "retailer") {
           setResults(previous => ({ ...previous, [event.position]: event.result }));
         }
+        if (event.type === "similar") setSimilar(event.results);
         if (event.type === "error") setError(event.message);
       });
     } catch (failure) {
@@ -223,6 +226,8 @@ export default function Home() {
   }
 
   const matches = Object.values(results);
+  const showingSimilar = !loading && matches.length === 0 && similar.length > 0;
+  const listings = showingSimilar ? similar : matches;
   return (
     <main className="shell">
       <header className="brand-bar">
@@ -248,12 +253,13 @@ export default function Home() {
         <div className="results" aria-live="polite">
           <AmazonCard source={source} />
           <section aria-labelledby="comparison-title">
-            <h2 className="section-heading" id="comparison-title">Matching listings</h2>
+            <h2 className="section-heading" id="comparison-title">{showingSimilar ? "Similar products" : "Matching listings"}</h2>
             {loading && <p className="feedback" role="status">Checking Flipkart and the top search results…</p>}
-            {!loading && !error && matches.length === 0 && <p className="feedback">No exact matches verified in the search results.</p>}
-            {matches.length > 0 && (
-              <div className="cards">{matches.map(result => (
-                <Card key={result.observation.url} result={result} source={source} />
+            {showingSimilar && <p className="feedback">No exact match was verified.</p>}
+            {!loading && !error && listings.length === 0 && <p className="feedback">No matching or similar listings verified in the search results.</p>}
+            {listings.length > 0 && (
+              <div className="cards">{listings.map(result => (
+                <Card key={result.observation.url} result={result} source={showingSimilar ? undefined : source} />
               ))}</div>
             )}
           </section>

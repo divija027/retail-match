@@ -8,6 +8,7 @@ Paste an Amazon India product link to find the same product at other Indian stor
 2. Use Sarvam to make one short search query from the product details. Use the parsed details directly if the model times out or returns an unsupported query. The parser skips storefront links after empty spec labels.
 3. Search Firecrawl with India localization for the first five web results. Run a dedicated Flipkart search in parallel for every product and take its first five results too.
 4. Check the distinct public retailer pages from each search as soon as its results arrive. Show a listing when its page confirms the same product and variant.
+5. When there are zero exact matches, show similar listings from those same web and Flipkart results. Cards identify observed differences such as another model, colour or storage option.
 
 Search results can include the Amazon page again, duplicates, or unusable links. Each occupies its original search position. Prices, stock and delivery use the evidence on the matched retailer page. The app keeps confirmed stock if a fallback read supplies neither price nor stock. A manufacturer's catalogue can show an MRP. If a live Amazon watch price is unavailable, a price from the matched public page is labelled separately.
 

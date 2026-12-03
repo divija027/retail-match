@@ -74,6 +74,7 @@ export type Result = {
 export type CompareEvent =
   | { type: "source"; observation: Observation }
   | { type: "retailer"; position: number; result: Result }
+  | { type: "similar"; results: Result[] }
   | { type: "error"; message: string }
   | { type: "done" };
 
@@ -245,6 +246,33 @@ export function compareIdentity(source: Identity, target: Identity): "match" | "
 }
 
 export const watchModelKey = (model: string) => model.toUpperCase().replace(/[ -]/g, "");
+
+const relatedProductTypes = [/\b(?:earbuds?|tws|airdopes)\b/i, /\btrimmers?\b/i];
+const productTitleEnd = /\b(?:for|compatible with|designed for|with|includes?)\b/i;
+const accessoryTitle = /\b(?:case|cover|charger|adapter|replacement blade)\b/i;
+
+export function similarReason(source: Identity, target: Identity): string | undefined {
+  if (!source.brand || !target.brand || normalized(source.brand) !== normalized(target.brand)) return;
+  if (source.category && target.category && source.category !== target.category) return;
+  const targetTitle = target.name.split(productTitleEnd, 1)[0];
+  if (!target.category && accessoryTitle.test(targetTitle)) return;
+
+  const model = source.modelName ?? source.model ?? source.watchCode;
+  const alternativeModel = target.modelName ?? target.model ?? target.watchCode;
+  const sameModel = model && alternativeModel && normalized(model) === normalized(alternativeModel);
+  const sameCode = source.productCode && source.productCode === target.productCode;
+  const sourceTitle = source.name.split(productTitleEnd, 1)[0];
+  const sameType = (source.category && source.category === target.category)
+    || relatedProductTypes.some(type => type.test(sourceTitle) && type.test(targetTitle));
+  if (!sameModel && !sameCode && !(sameType && alternativeModel)) return;
+
+  if (model && alternativeModel && !sameModel && !sameCode) return "Different model · " + alternativeModel;
+  if (source.colour && target.colour && colourName(source.colour) !== colourName(target.colour)) return "Different colour · " + target.colour;
+  if (source.storage && target.storage && source.storage !== target.storage) return "Different storage · " + target.storage + " GB";
+  if (source.ram && target.ram && source.ram !== target.ram) return "Different memory · " + target.ram + " GB RAM";
+  if (source.screen && target.screen && source.screen !== target.screen) return "Different screen size · " + target.screen + " inch";
+  return sameModel || sameCode ? "Exact variant unverified" : "Related model · " + alternativeModel;
+}
 
 export function resultFor(retailer: Retailer, observation: Observation, source: Identity): Result {
   const { offer } = observation;
