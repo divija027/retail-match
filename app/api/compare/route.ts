@@ -69,7 +69,7 @@ export async function POST(request: Request) {
         controller.close();
       };
       const timer = setTimeout(() => {
-        if (!sourceFound) emit({ type: "error", message: "The Amazon product check timed out. Try again." });
+        emit({ type: "error", message: sourceFound ? "The retailer check timed out. Try again." : "The Amazon product check timed out. Try again." });
         finish();
         abort.abort();
       }, DEADLINE_MS + (process.env.SPIDRA_API_KEY ? AMAZON_READ_MS : 7400) + 1500);

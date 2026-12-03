@@ -24,8 +24,9 @@ export function extractFact(lines: string[], labels: string[]): string | null {
       if (line.startsWith("|") && cells[0]?.toLowerCase() === label.toLowerCase() && cells[1]) return cells[1].slice(0, 140);
       const inline = line.match(key)?.[1];
       if (inline) return inline.slice(0, 140);
+      const candidate = lines[i + 1];
       if (line.replace(/\s*[:：]$/, "").toLowerCase() === label.toLowerCase()
-        && lines[i + 1] && lines[i + 1].length < 120) nextLine ??= lines[i + 1];
+        && candidate && candidate.length < 120 && !/^visit the .+ store$/i.test(candidate)) nextLine ??= candidate;
     }
     if (nextLine) return nextLine;
   }

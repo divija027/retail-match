@@ -1,7 +1,8 @@
 export const PIN = "400001";
 export const PIN_FORMAT = /^[1-9]\d{5}$/;
-export const DEADLINE_MS = 12_000;
+export const DEADLINE_MS = 20_000;
 export const AMAZON_READ_MS = 24_000;
+export const SEARCH_LIMIT = 5;
 export const AMAZON_LINK_ERROR = "Paste exactly one Amazon India product link.";
 
 export type Category = "tv" | "phone" | "sneakers" | "apparel" | "watch";

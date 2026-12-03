@@ -157,12 +157,16 @@ async function readComparison(url: string, pin: string, signal: AbortSignal, emi
   let buffer = "";
   for (;;) {
     const { done, value } = await reader.read();
-    if (done || signal.aborted) return;
+    if (signal.aborted) return;
+    if (done) throw new Error("The comparison was interrupted. Try again.");
     buffer += decoder.decode(value, { stream: true });
     const lines = buffer.split("\n");
     buffer = lines.pop() ?? "";
     for (const line of lines) {
-      if (line) emit(JSON.parse(line));
+      if (!line) continue;
+      const event: CompareEvent = JSON.parse(line);
+      if (event.type === "done") return;
+      emit(event);
     }
   }
 }

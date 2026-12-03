@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { amazonShortUrl, amazonUrl, BLINKIT, BOAT, BOMBAY, CASIO, HAVELLS, listingKey, matchesHost, MYNTRA, normalized, productUrl, type Identity, type Observation, type Retailer } from "./domain.ts";
+import { amazonShortUrl, amazonUrl, BLINKIT, BOAT, BOMBAY, CASIO, HAVELLS, listingKey, matchesHost, MYNTRA, normalized, productUrl, SEARCH_LIMIT, type Identity, type Observation, type Retailer } from "./domain.ts";
 import { parseIdentity, type ProductPage } from "./parse.ts";
 
 const tinyPage = z.object({
@@ -37,21 +37,20 @@ async function data(response: Response): Promise<unknown> {
   return await response.json();
 }
 
-export async function search(query: string, signal: AbortSignal): Promise<string[]> {
+export async function search(query: string, signal: AbortSignal): Promise<(string | null)[]> {
   const key = process.env.FIRECRAWL_API_KEY;
   if (!key) throw new Error("Firecrawl credentials are unavailable");
-  const limit = 5;
   const response = await fetch("https://api.firecrawl.dev/v2/search", {
     method: "POST", headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
-    body: JSON.stringify({ query, location: "India", country: "IN", sources: [{ type: "web" }], limit, timeout: 3800 }),
+    body: JSON.stringify({ query, location: "India", country: "IN", sources: [{ type: "web" }], limit: SEARCH_LIMIT, timeout: 3800 }),
     signal: within(signal, 4100),
   });
   const result = z.object({ success: z.literal(true),
-    data: z.object({ web: z.array(z.unknown()).max(50).default([]) }),
+    data: z.object({ web: z.array(z.unknown()).max(50) }),
   }).parse(await data(response));
-  return result.data.web.slice(0, limit).flatMap(hit => {
+  return result.data.web.slice(0, SEARCH_LIMIT).map(hit => {
     const parsed = z.object({ url: z.string().max(2000) }).safeParse(hit);
-    return parsed.success ? [parsed.data.url] : [];
+    return parsed.success ? parsed.data.url : null;
   });
 }
 

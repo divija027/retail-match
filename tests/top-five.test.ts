@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { compare } from "../lib/compare.ts";
 import type { CompareEvent } from "../lib/domain.ts";
 import { productQuery } from "../lib/models.ts";
 import { parseIdentity } from "../lib/parse.ts";
+import { search } from "../lib/providers.ts";
 
 test("the India top five and the default Flipkart search share one match check per listing", async t => {
   const keys = ["FIRECRAWL_API_KEY", "TINYFISH_API_KEY", "SPIDRA_API_KEY", "SARVAM_API_KEY", "DATABASE_URL"] as const;
@@ -68,6 +70,94 @@ test("the India top five and the default Flipkart search share one match check p
   assert.deepEqual(matches.sort(), [pages[0], pages[3], pages[4], flipkartOnly].sort());
 });
 
+test("a pending Flipkart search does not block a verified web match and reports its failure", async t => {
+  const keys = ["FIRECRAWL_API_KEY", "TINYFISH_API_KEY", "SPIDRA_API_KEY", "SARVAM_API_KEY", "DATABASE_URL"] as const;
+  const previous = keys.map(key => process.env[key]);
+  t.after(() => keys.forEach((key, index) => {
+    if (previous[index] === undefined) delete process.env[key];
+    else process.env[key] = previous[index];
+  }));
+  for (const key of keys) delete process.env[key];
+  process.env.FIRECRAWL_API_KEY = "test";
+
+  const amazon = "https://www.amazon.in/dp/B000GAYQJ0";
+  const retailer = "https://shop.in/watches/casio-d011";
+  const title = "Casio Vintage A-158WA-1Q Digital Watch D011";
+  const flipkart = Promise.withResolvers<Response>();
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
+    const { pathname } = new URL(input);
+    const { query, url } = JSON.parse(String(init?.body));
+    if (pathname === "/v2/search") {
+      if (query.startsWith("site:flipkart.com ")) return flipkart.promise;
+      return Response.json({ success: true, data: { web: [{ url: retailer }] } });
+    }
+    return Response.json({ data: { metadata: { title, url },
+      markdown: `# ${title}\n\n₹1,895\n\nIn stock\n\nA stainless steel wristwatch with an adjustable clasp, digital display, quartz movement, stopwatch, and manufacturer warranty.` } });
+  });
+
+  const events: CompareEvent[] = [];
+  const compared = compare(amazon, AbortSignal.timeout(2500), event => events.push(event));
+  await setImmediate();
+  const beforeFlipkartFinishes = events.map(event => event.type);
+  flipkart.resolve(new Response(null, { status: 503 }));
+  await compared;
+
+  assert.deepEqual(beforeFlipkartFinishes, ["source", "retailer"]);
+  assert.deepEqual(events.map(event => event.type), ["source", "retailer", "error"]);
+});
+
+test("Firecrawl keeps empty and malformed web results distinct", async t => {
+  const saved = process.env.FIRECRAWL_API_KEY;
+  t.after(() => {
+    if (saved === undefined) delete process.env.FIRECRAWL_API_KEY;
+    else process.env.FIRECRAWL_API_KEY = saved;
+  });
+  process.env.FIRECRAWL_API_KEY = "test";
+  const urls = [1, 2, 3, 4, 5].map(n => `https://shop.in/item-${n}`);
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ success: true, data: { web: [] } }));
+  fetch.mock.mockImplementationOnce(async () => Response.json({ success: true, data: { web: [{}, ...urls.map(url => ({ url }))] } }));
+  const signal = AbortSignal.timeout(1000);
+
+  assert.deepEqual(await search("Casio D011", signal), [null, ...urls.slice(0, 4)]);
+  assert.deepEqual(await search("Casio D011", signal), []);
+  fetch.mock.mockImplementationOnce(async () => Response.json({ success: true, data: {} }));
+  await assert.rejects(search("Casio D011", signal));
+});
+
+test("a fallback page without an offer does not hide an exact listing with stock evidence", async t => {
+  const keys = ["FIRECRAWL_API_KEY", "TINYFISH_API_KEY", "SPIDRA_API_KEY", "SARVAM_API_KEY", "DATABASE_URL"] as const;
+  const previous = keys.map(key => process.env[key]);
+  t.after(() => keys.forEach((key, index) => {
+    if (previous[index] === undefined) delete process.env[key];
+    else process.env[key] = previous[index];
+  }));
+  for (const key of keys) delete process.env[key];
+  process.env.FIRECRAWL_API_KEY = "test";
+  process.env.TINYFISH_API_KEY = "test";
+
+  const amazon = "https://www.amazon.in/dp/B000GAYQJ0";
+  const retailer = "https://shop.in/watches/casio-d011";
+  const title = "Casio Vintage A-158WA-1Q Digital Watch D011";
+  const details = `# ${title}\n\nA stainless steel wristwatch with an adjustable clasp, digital display, quartz movement, stopwatch, and manufacturer warranty with this purchase.`;
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
+    const endpoint = new URL(input);
+    const { query, url, urls } = JSON.parse(String(init?.body));
+    if (endpoint.hostname === "api.fetch.tinyfish.ai") {
+      const [requested] = urls;
+      return Response.json({ results: [{ url: requested, title, text: details + (requested === amazon ? "\n\n₹1,895" : "\n\nIn stock") }] });
+    }
+    if (endpoint.pathname === "/v2/search") {
+      return Response.json({ success: true, data: { web: query.startsWith("site:") ? [] : [{ url: retailer }] } });
+    }
+    return Response.json({ data: { metadata: { title, url }, markdown: details } });
+  });
+
+  const events: CompareEvent[] = [];
+  await compare(amazon, AbortSignal.timeout(2500), event => events.push(event));
+  const matches = events.filter(event => event.type === "retailer");
+  assert.deepEqual(matches.map(({ result: { observation } }) => [observation.url, observation.offer.stock]), [[retailer, "in_stock"]]);
+});
+
 test("unsupported LLM search terms fall back to the product details", async t => {
   const saved = process.env.SARVAM_API_KEY;
   t.after(() => {
@@ -80,6 +170,11 @@ test("unsupported LLM search terms fall back to the product details", async t =>
   } }] }));
   const product = parseIdentity("Casio Vintage A-158WA-1Q Digital Watch D011", []);
   assert.equal(await productQuery(product, AbortSignal.timeout(1000)), "Casio A-158WA-1Q D011");
+});
+
+test("an empty Amazon colour field does not pick up the adjacent store link", () => {
+  const product = parseIdentity("Casio Vintage A-158WA-1Q Digital Watch D011", ["Colour:", "Visit the Casio Store"]);
+  assert.equal(product.colour, null);
 });
 
 test("the default Flipkart lookup can recover an exact Truke listing alongside the brand store", async t => {

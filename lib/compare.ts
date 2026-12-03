@@ -1,7 +1,7 @@
 import { cache, type Cache } from "./cache.ts";
 import {
   AMAZON_READ_MS, BLINKIT, BOAT, BOMBAY, CASIO, compareIdentity, DEADLINE_MS, FLIPKART, HAVELLS, listingKey,
-  MYNTRA, PIN, productUrl, resultFor, retailerFromSearch, type CompareEvent, type Identity, type Observation, type Retailer,
+  MYNTRA, PIN, productUrl, resultFor, retailerFromSearch, SEARCH_LIMIT, type CompareEvent, type Identity, type Observation, type Retailer,
 } from "./domain.ts";
 import { productQuery } from "./models.ts";
 import { parseProduct } from "./parse.ts";
@@ -23,10 +23,13 @@ async function readPage(url: string, pin: string, signal: AbortSignal, retailer?
   const page = await (fireFirst ? fireRead(url, read, retailer, localized ? 120_000 : undefined)
     : tinyRead(url, read, retailer)).catch(() => null);
   const observed = page && parseProduct(page, source?.size, pin);
-  if (observed && (!source || compareIdentity(source, observed.identity) === "match")
+  const matched = source && observed && compareIdentity(source, observed.identity) === "match";
+  if (observed && (!source || matched)
     && (observed.offer.price !== null || observed.offer.mrp !== undefined)) return observed;
   const other = await second(url, within(signal, 2800), retailer).catch(() => null);
   const fallback = other && parseProduct(other, source?.size, pin);
+  if (matched && observed.offer.stock !== "unknown" && fallback?.offer.price === null
+    && fallback.offer.stock === "unknown") return observed;
   if (fallback && (!observed || (source ? compareIdentity(source, fallback.identity) === "match"
     : compareIdentity(observed.identity, fallback.identity) === "match" && fallback.offer.price !== null))) return fallback;
   return observed;
@@ -52,9 +55,7 @@ async function readAmazon(url: string, pin: string, cached: Cache, signal: Abort
 }
 
 async function readRetailer(url: string, retailer: Retailer, source: Identity, pin: string, cached: Cache, signal: AbortSignal) {
-  const product = productUrl(url, retailer);
-  if (!product) return readPage(url, pin, signal, retailer, source);
-  const key = "retailer:v2:" + listingKey(product) + ":" + pin + ":" + (source.size ?? "");
+  const key = "retailer:v2:" + listingKey(url) + ":" + pin + ":" + (source.size ?? "");
   const stored = await cached.get<Observation>(key);
   if (stored && compareIdentity(source, stored.identity) === "match") return stored;
 
@@ -85,33 +86,41 @@ export async function compare(url: string, signal: AbortSignal, emit: Emit, pin 
   const query = await productQuery(identity, scope);
   const flipkartQuery = namedEarbuds(identity)
     ? [identity.brand, identity.modelName, "earbuds", identity.colour].filter(Boolean).join(" ") : query;
-  const [web, flipkart] = await Promise.all([
-    search(query, scope).catch(() => null),
-    search("site:" + FLIPKART.host + " " + flipkartQuery, scope).catch(() => null),
-  ]);
-  if (!web && !flipkart) {
-    emit({ type: "error", message: "Couldn’t search for retailer listings. Try again." });
-    return;
-  }
-
-  const urls = [...(web ?? []), ...(flipkart ?? []).filter(hit => retailerFromSearch(hit) === FLIPKART)];
   const seen = new Set<string>();
   const shownFlipkartItems = new Set<string>();
-  await Promise.all(urls.map(async (hit, position) => {
-    const retailer = retailerFromSearch(hit);
-    if (!retailer) return;
-    const product = productUrl(hit, retailer);
-    const candidate = product ?? new URL(hit).href;
-    const key = product ? listingKey(product) : candidate;
-    if (seen.has(key)) return;
-    seen.add(key);
-    const observed = await readRetailer(candidate, retailer, source.identity, pin, cached, scope).catch(() => null);
-    if (!observed) return;
-    const item = retailer === FLIPKART ? new URL(observed.url).pathname.match(/\/p\/(itm[a-z0-9]+)\/?$/i)?.[1] : undefined;
-    if (item && item !== "itme") {
-      if (shownFlipkartItems.has(item)) return;
-      shownFlipkartItems.add(item);
-    }
-    emit({ type: "retailer", position, result: resultFor(retailer, observed, source.identity) });
-  }));
+
+  async function checkResults(terms: string, onlyFlipkart = false) {
+    const urls = await search(terms, scope).catch(() => null);
+    if (!urls) return false;
+    const offset = onlyFlipkart ? SEARCH_LIMIT : 0;
+    await Promise.all(urls.map(async (hit, index) => {
+      if (!hit) return;
+      const retailer = retailerFromSearch(hit);
+      if (!retailer || (onlyFlipkart && retailer !== FLIPKART)) return;
+      const candidate = productUrl(hit, retailer);
+      if (!candidate) return;
+      const key = listingKey(candidate);
+      if (seen.has(key)) return;
+      seen.add(key);
+      const observed = await readRetailer(candidate, retailer, identity, pin, cached, scope).catch(() => null);
+      if (!observed) return;
+      const item = retailer === FLIPKART ? new URL(observed.url).pathname.match(/\/p\/(itm[a-z0-9]+)\/?$/i)?.[1] : undefined;
+      if (item && item !== "itme") {
+        if (shownFlipkartItems.has(item)) return;
+        shownFlipkartItems.add(item);
+      }
+      emit({ type: "retailer", position: offset + index, result: resultFor(retailer, observed, identity) });
+    }));
+    return true;
+  }
+
+  const [web, flipkart] = await Promise.all([checkResults(query), checkResults("site:" + FLIPKART.host + " " + flipkartQuery, true)]);
+  if (signal.aborted) return;
+  if (scope.aborted) {
+    emit({ type: "error", message: "The retailer check timed out. Try again." });
+  } else if (!web && !flipkart) {
+    emit({ type: "error", message: "Couldn’t search for retailer listings. Try again." });
+  } else if (!web || !flipkart) {
+    emit({ type: "error", message: `Couldn’t complete the ${web ? "Flipkart" : "web"} search. Try again.` });
+  }
 }
