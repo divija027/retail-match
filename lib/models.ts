@@ -31,8 +31,8 @@ export async function productQuery(product: Identity, signal: AbortSignal): Prom
   if (!secret) return fallback;
 
   const details = { title: product.name, brand: product.brand, model, localProductCode: product.watchCode, variant };
-  const allowed = new Set(Object.values(details).flatMap(value => tokens(value ?? "")));
-  const anchor = tokens(product.watchCode ?? model ?? product.brand ?? "");
+  const allowed = new Set(tokens(product.modelName ? fallback : Object.values(details).filter(Boolean).join(" ")));
+  const anchor = tokens(product.modelName ? fallback : product.watchCode ?? model ?? product.brand ?? "");
   const chatModel = process.env.SARVAM_CHAT_MODEL === "qwen38-27b" ? "qwen38-27b" : "gemma4";
   try {
     const res = await fetch("https://api.sarvam.ai/v2/chat/completions", {

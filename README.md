@@ -11,6 +11,8 @@ Paste an Amazon India product link to find the same product at other Indian stor
 
 Search results can include the Amazon page again, duplicates, or unusable links. Each occupies its original search position. Prices, stock and delivery use the evidence on the matched retailer page. A manufacturer's catalogue can show an MRP. If a live Amazon watch price is unavailable, a price from the matched public page is labelled separately.
 
+Recognized public models can be recovered from the product title when a retailer omits its model field. For example, the app searches for Truke Mega 7 using the selected colour, checks Flipkart's selected colour ahead of its generic colour field, and keeps the Coffee Brown and Coal Black variants distinct.
+
 The optional delivery PIN defaults to Mumbai `400001`. **Use my location** shares approximate coordinates with BigDataCloud to suggest an editable PIN. The comparison sends the PIN to the server and scopes offer cache entries to it. For fashion, availability follows the Amazon-selected size when available.
 
 ## Run locally

@@ -11,6 +11,39 @@ const tv: Identity = {
   screen: 43, ram: null, storage: null, colour: null, size: null,
 };
 
+test("Truke Mega 7 matches by its public model and selected colour across retailer layouts", () => {
+  const url = "https://www.amazon.in/dp/B0FKBWTWZ8";
+  const title = "truke New Launch Mega 7 True Wireless in-Ear Earbuds w/ 24-Bit 360 Spatial Audio, 60H Playtime & Fast Charging Buds, Dual Pairing, 40ms Low Latency TWS, 4-Mic ENC, Made in India-(Coffee Brown)";
+  const source = parseSpidra(url, "400001", {
+    url, asin: "B0FKBWTWZ8", marketplace: "amazon.in", title, brand: "truke", price: 899, currency: "INR",
+    specifications: { "Colour": "Coffee Brown" },
+  })!;
+  const features = "\n\n60 hours of playback, titanium drivers and a charging case. Includes wireless earbuds, charging cable, warranty information and quick-start instructions.";
+  const amazonPage = parseProduct({ url, title,
+    text: "Colour:\n\nClick to see full view\n\n# " + title + "\n\n₹899\n\nColour: Coffee Brown" + features })!;
+  const official = parseProduct({
+    url: "https://www.truke.in/product/647d01c0-e6bd-4fcd-a794-ba8a4bd6ed0d",
+    title: "Buy Mega 7 Earbuds w/ 60H Play time, 13mm Drivers | Truke India",
+    text: "# Mega 7 Earbuds w/ 60H Play time, 13mm Drivers\n\n### Price: ₹899\n\n**color:****Coffee Brown**\n\nAdd to cart" + features,
+  })!;
+  const flipkart = (model: string, colour: string) => parseProduct({
+    url: "https://www.flipkart.com/truke-wireless-earbuds/p/itm8a7f99dd0e073",
+    title: "truke " + model + " Gaming TWS, 24-bit Spatial Audio Earbuds, 60H Battery",
+    text: "Selected Color:\n\n" + colour + "\n\n# truke " + model + " Gaming TWS, 24-bit Spatial Audio Earbuds, 60H Battery\n\n₹899\n\nGeneral\n\nBrand\n\ntruke\n\nModel ID\n\n" + model + "\n\nColor\n\nBrown" + features,
+  })!;
+  assert.equal(source.identity.modelName, "Mega 7");
+  assert.equal(compareIdentity(source.identity, amazonPage.identity), "match");
+  const withSku = { ...source.identity, model: "B200" };
+  assert.equal(compareIdentity(withSku, official.identity), "match");
+  assert.equal(compareIdentity(source.identity, official.identity), "match");
+  assert.equal(official.offer.price, 89900);
+  assert.equal(flipkart("Mega 7", "Coffee brown").identity.colour, "Coffee brown");
+  assert.equal(compareIdentity(source.identity, flipkart("Mega 7", "Coffee brown").identity), "match");
+  assert.equal(compareIdentity(source.identity, flipkart("Mega 7", "Coal Black").identity), "mismatch");
+  assert.equal(compareIdentity(source.identity, flipkart("Mega 8", "Coffee brown").identity), "mismatch");
+  assert.equal(compareIdentity(source.identity, flipkart("Mega 7 Plus", "Coffee brown").identity), "mismatch");
+});
+
 test("Amazon URLs are validated without losing the variant", () => {
   assert.equal(amazonUrl("amazon.in/Havells-Trimmer-Special-Guarantee-BT4001/dp/B0GNRN5619/ref=sr_1?th=1&q=trimmer"), "https://www.amazon.in/dp/B0GNRN5619?th=1");
   assert.equal(amazonUrl("amazon.in.example.com/Havells/dp/B0GNRN5619"), null);

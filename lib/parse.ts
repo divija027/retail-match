@@ -1,10 +1,11 @@
-import { amazonUrl, CASIO, MYNTRA, normalized, PIN, productUrl, watchModelKey, type Category, type Identity, type Observation } from "./domain.ts";
+import { amazonUrl, CASIO, MYNTRA, normalized, PIN, productUrl, TRUKE, watchModelKey, type Category, type Identity, type Observation } from "./domain.ts";
 
 export type ProductPage = { url: string; title: string; text: string };
 const unavailablePage = /^(?:amazon\.in|site maintenance|just a moment|sorry! something went wrong|page not found|access denied|robot check)$/i;
 
-const brands = /^(?:buy\s+)?(Samsung|Apple|Realme|Redmi|Xiaomi|POCO|Nothing|Motorola|OnePlus|Vivo|OPPO|iQOO|Google|Nokia|Sony|LG|TCL|Hisense|Panasonic|Haier|Acer|Toshiba|Vu|Infinix|Lava|Tecno|Nike|Adidas|Puma|Reebok|Skechers|ASICS|New Balance|U\.S\. Polo Assn\.?|Levi.s|H&M|Decathlon|boAt|Havells|Bombay Shaving Company|Casio|Titan|Timex|Fastrack|Fossil|Seiko|Citizen)\b/i;
+const brands = /^(?:buy\s+)?(Samsung|Apple|Realme|Redmi|Xiaomi|POCO|Nothing|Motorola|OnePlus|Vivo|OPPO|iQOO|Google|Nokia|Sony|LG|TCL|Hisense|Panasonic|Haier|Acer|Toshiba|Vu|Infinix|Lava|Tecno|Nike|Adidas|Puma|Reebok|Skechers|ASICS|New Balance|U\.S\. Polo Assn\.?|Levi.s|H&M|Decathlon|boAt|truke|Havells|Bombay Shaving Company|Casio|Titan|Timex|Fastrack|Fossil|Seiko|Citizen)\b/i;
 const havellsModel = /\b(?:BT|BG|GS|ST)[ -]?\d{4}[A-Z]{0,2}(?![a-z0-9-])/i;
+const trukeMega = /\bMega[ -]*(\d{1,3})(?:[ -]+(Pro|Plus|ANC|Lite|Max|Ultra|SE))?\b(?![a-z0-9-])/i;
 
 function clean(line: string) {
   return line.replace(/^\s*[-*+#>]+\s*/, "").replace(/^\s*[+#]+\s*/, "")
@@ -17,13 +18,16 @@ const watchAccessory = /\b(?:screen guard|protector|tempered glass|replacement (
 export function extractFact(lines: string[], labels: string[]): string | null {
   for (const label of labels) {
     const key = new RegExp("^" + escape(label) + "\\s*[:：]\\s*(.+)$", "i");
+    let nextLine: string | undefined;
     for (const [i, line] of lines.entries()) {
       const cells = line.split("|").map(x => x.trim()).filter(Boolean);
       if (line.startsWith("|") && cells[0]?.toLowerCase() === label.toLowerCase() && cells[1]) return cells[1].slice(0, 140);
       const inline = line.match(key)?.[1];
       if (inline) return inline.slice(0, 140);
-      if (line.toLowerCase() === label.toLowerCase() && lines[i + 1] && lines[i + 1].length < 120) return lines[i + 1];
+      if (line.replace(/\s*[:：]$/, "").toLowerCase() === label.toLowerCase()
+        && lines[i + 1] && lines[i + 1].length < 120) nextLine ??= lines[i + 1];
     }
+    if (nextLine) return nextLine;
   }
   return null;
 }
@@ -137,9 +141,13 @@ export function parseIdentity(name: string, lines: string[]): Identity {
   const classified = categoryOf(name) ?? categoryOf(extractFact(lines, ["Category", "Product Type"]) ?? "");
   const category = classified === "watch" && watchAccessory.test(name) ? null : classified;
   const brand = extractFact(lines, ["Brand", "Brand Name"]) ?? name.match(brands)?.[1] ?? null;
-  const modelLabels = ["Item model number", "Model Number", "Model No.", "Manufacturer Part Number", "MPN", "Style Code", "Style Number", "Article Number"];
+  const modelLabels = ["Item model number", "Model Number", "Model No.", "Manufacturer Part Number", "MPN", "Style Code", "Style Number", "Article Number", "Model ID"];
   const fromTitle = modelFromTitle(name, category);
-  const modelName = fromTitle?.startsWith("Power Play NXT") ? fromTitle : undefined;
+  const mainTitle = name.split(/\b(?:for|compatible with|designed for)\b/i, 1)[0];
+  const mega = !category && normalized(brand ?? "") === "truke" && /\b(?:earbuds?|tws|headsets?)\b/i.test(mainTitle)
+    ? mainTitle.match(trukeMega) : null;
+  const modelName = mega ? ["Mega", mega[1], mega[2]].filter(Boolean).join(" ")
+    : fromTitle?.startsWith("Power Play NXT") ? fromTitle : undefined;
   const modelLabel = modelFact(extractFact(lines, modelLabels));
   const watchCode = category === "watch" && normalized(brand ?? "") === "casio"
     ? [name, extractFact(lines, ["Indian Product Code", "Style Code", "SKU"]), modelLabel]
@@ -164,7 +172,8 @@ export function parseIdentity(name: string, lines: string[]): Identity {
       ?? gb(name.match(/\b\d{1,2}\s*GB\s*(?=RAM\b)/i)?.[0] ?? null) ?? (memory ? Number(memory[1]) : null) : null,
     storage: category === "phone" ? gb(extractFact(lines, ["Internal Storage", "Memory Storage Capacity", "Storage Capacity", "Storage", "ROM"]))
       ?? (memory ? Number(memory[2]) : gb(name.match(/\b\d{2,4}\s*GB\b|\b\d\s*TB\b/i)?.[0] ?? null)) : null,
-    colour: extractFact(lines, ["Colour", "Color", "Colour Name", "Color Name", "Brand Color", "Brand Colour", "Colourway", "Colorway", "Choose your color", "Choose your colour"])
+    colour: extractFact(lines, ["Selected Colour", "Selected Color", "Brand Colour", "Brand Color", "Select Colour", "Select Color",
+      "Colour Name", "Color Name", "Colour", "Color", "Colourway", "Colorway", "Choose your color", "Choose your colour"])
       ?? titleColour ?? null,
     size: readSize(extractFact(lines, ["Selected Size", "Size"])),
     ...(!category && { productCode: standardProductCode(lines), variants: generalVariants(name, lines) }),
@@ -178,12 +187,14 @@ export function parseProduct(page: ProductPage, selectedSize?: string | null, pi
   const amazon = !!amazonUrl(page.url);
   const casio = !!productUrl(page.url, CASIO);
   const myntra = !!productUrl(page.url, MYNTRA);
+  const truke = !!productUrl(page.url, TRUKE);
   const title = productName(page.title);
   const titleModel = amazon ? modelFromTitle(title, categoryOf(title)) : null;
   const heading = titleModel && categoryOf(title) === "watch" ? text.match(/^# +(.{14,360})$/m)?.[1]?.trim() : null;
   const headingModel = heading && modelFromTitle(heading, "watch");
   const name = heading && headingModel && titleModel && watchModelKey(headingModel) === watchModelKey(titleModel) ? heading : title;
   const identity = parseIdentity(name, casio ? ["Brand: Casio", "Product Type: Watch", ...lines]
+    : truke ? ["Brand: Truke", ...lines]
     : myntra && URL.parse(page.url)?.pathname.startsWith("/watches/") ? ["Product Type: Watch", ...lines] : lines);
   const close = lines.findIndex(line => {
     const a = name.toLowerCase().replace(/^buy\s+/, "");

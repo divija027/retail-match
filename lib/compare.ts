@@ -28,7 +28,7 @@ async function readPage(url: string, pin: string, signal: AbortSignal, retailer?
 }
 
 async function readAmazon(url: string, pin: string, cached: Cache, signal: AbortSignal) {
-  const key = "amazon:v1:" + listingKey(url) + ":" + pin;
+  const key = "amazon:v2:" + listingKey(url) + ":" + pin;
   const stored = await cached.get<Observation>(key);
   if (stored) return stored;
   const [live, page] = await Promise.all([
@@ -49,7 +49,7 @@ async function readAmazon(url: string, pin: string, cached: Cache, signal: Abort
 async function readRetailer(url: string, retailer: Retailer, source: Identity, pin: string, cached: Cache, signal: AbortSignal) {
   const product = productUrl(url, retailer);
   if (!product) return readPage(url, pin, signal, retailer, source);
-  const key = "retailer:v1:" + listingKey(product) + ":" + pin + ":" + (source.size ?? "");
+  const key = "retailer:v2:" + listingKey(product) + ":" + pin + ":" + (source.size ?? "");
   const stored = await cached.get<Observation>(key);
   if (stored && compareIdentity(source, stored.identity) === "match") return stored;
 

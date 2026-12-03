@@ -42,6 +42,7 @@ export const CROMA = { host: "croma.com", name: "Croma" };
 export const MYNTRA = { host: "myntra.com", name: "Myntra" };
 export const CASIO = { host: "casio.com", name: "Casio India" };
 export const BOAT = { host: "boat-lifestyle.com", name: "boAt" };
+export const TRUKE = { host: "truke.in", name: "Truke India" };
 export const BOMBAY = { host: "bombayshavingcompany.com", name: "Bombay Shaving Company" };
 export const HAVELLS = { host: "havells.com", name: "Havells" };
 export const ZEPTO = { host: "zepto.com", name: "Zepto" };
@@ -54,7 +55,7 @@ const STORES: Retailer[] = [
   { host: "jiomart.com", name: "JioMart" },
   { host: "samsung.com", name: "Samsung" },
   { host: "sathya.store", name: "Sathya" },
-  BOAT, BOMBAY,
+  BOAT, BOMBAY, TRUKE,
   HAVELLS, ZEPTO, BLINKIT,
   { host: "ajio.com", name: "AJIO" },
   { host: "nykaa.com", name: "Nykaa" },
@@ -136,6 +137,8 @@ export function productUrl(input: string, retailer: Retailer): string | null {
     || !/^\/in\/watches\/[a-z0-9-]+\/product\.[a-z0-9-]+\/?$/i.test(path))) return null;
   if (retailer.host === "samsung.com" && !path.startsWith("/in/")) return null;
   if (retailer.host === "boat-lifestyle.com" && !/^\/products\/[a-z0-9-]+\/?$/i.test(path)) return null;
+  if (retailer === TRUKE && (!["truke.in", "www.truke.in"].includes(url.hostname)
+    || !/^\/product\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/?$/i.test(path))) return null;
   if (retailer === BOMBAY && (!["bombayshavingcompany.com", "www.bombayshavingcompany.com"].includes(url.hostname)
     || !/^\/products\/[a-z0-9-]+\/?$/i.test(path))) return null;
   if (retailer.host === "ajio.com" && !/\/p\/\d[\w-]*\/?$/i.test(path)) return null;

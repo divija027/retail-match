@@ -44,7 +44,7 @@ export function parseSpidra(url: string, pin: string, raw: unknown): Observation
   const size = selected?.values[dimensions.findIndex(value => /^size$/i.test(value))];
   const identity = parseIdentity(item.title, [
     ...(item.brand ? ["Brand: " + item.brand] : []),
-    ...(colour ? ["Colour: " + colour] : []),
+    ...(colour ? ["Selected Colour: " + colour] : []),
     ...(size ? ["Selected Size: " + size] : []),
     ...facts,
     ...Object.entries({
