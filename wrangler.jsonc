@@ -17,6 +17,15 @@
       "!/*/_next/static/*"
     ]
   },
+  "kv_namespaces": [
+    {
+      "binding": "CACHE",
+      "id": "cdf066b74e36487c8de83d8dbdab58e4"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  },
   "ratelimits": [
     {
       "name": "COMPARE_LIMIT",
