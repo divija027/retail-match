@@ -1,48 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { amazonShortUrl, amazonUrl, compareIdentity, BOAT, FLIPKART, productUrl, resultFor, type CompareEvent, type Identity } from "../lib/domain.ts";
-import { categoryOf, parseIdentity, parseProduct } from "../lib/parse.ts";
+import { memoryCache } from "../lib/cache.ts";
 import { compare } from "../lib/compare.ts";
-import { resolveAmazonLink, shopifyRead } from "../lib/providers.ts";
-import { parseSpidra } from "../lib/spidra.ts";
-
-const tv: Identity = {
-  name: "Samsung 43 inch Smart TV", category: "tv", brand: "Samsung", model: "UA43F5650FUXXL",
-  screen: 43, ram: null, storage: null, colour: null, size: null,
-};
-
-test("Truke Mega 7 matches by its public model and selected colour across retailer layouts", () => {
-  const url = "https://www.amazon.in/dp/B0FKBWTWZ8";
-  const title = "truke New Launch Mega 7 True Wireless in-Ear Earbuds w/ 24-Bit 360 Spatial Audio, 60H Playtime & Fast Charging Buds, Dual Pairing, 40ms Low Latency TWS, 4-Mic ENC, Made in India-(Coffee Brown)";
-  const source = parseSpidra(url, "400001", {
-    url, asin: "B0FKBWTWZ8", marketplace: "amazon.in", title, brand: "truke", price: 899, currency: "INR",
-    specifications: { "Colour": "Coffee Brown" },
-  })!;
-  const features = "\n\n60 hours of playback, titanium drivers and a charging case. Includes wireless earbuds, charging cable, warranty information and quick-start instructions.";
-  const amazonPage = parseProduct({ url, title,
-    text: "Colour:\n\nClick to see full view\n\n# " + title + "\n\n₹899\n\nColour: Coffee Brown" + features })!;
-  const official = parseProduct({
-    url: "https://www.truke.in/product/647d01c0-e6bd-4fcd-a794-ba8a4bd6ed0d",
-    title: "Buy Mega 7 Earbuds w/ 60H Play time, 13mm Drivers | Truke India",
-    text: "# Mega 7 Earbuds w/ 60H Play time, 13mm Drivers\n\n### Price: ₹899\n\n**color:****Coffee Brown**\n\nAdd to cart" + features,
-  })!;
-  const flipkart = (model: string, colour: string) => parseProduct({
-    url: "https://www.flipkart.com/truke-wireless-earbuds/p/itm8a7f99dd0e073",
-    title: "truke " + model + " Gaming TWS, 24-bit Spatial Audio Earbuds, 60H Battery",
-    text: "Selected Color:\n\n" + colour + "\n\n# truke " + model + " Gaming TWS, 24-bit Spatial Audio Earbuds, 60H Battery\n\n₹899\n\nGeneral\n\nBrand\n\ntruke\n\nModel ID\n\n" + model + "\n\nColor\n\nBrown" + features,
-  })!;
-  assert.equal(source.identity.modelName, "Mega 7");
-  assert.equal(compareIdentity(source.identity, amazonPage.identity), "match");
-  const withSku = { ...source.identity, model: "B200" };
-  assert.equal(compareIdentity(withSku, official.identity), "match");
-  assert.equal(compareIdentity(source.identity, official.identity), "match");
-  assert.equal(official.offer.price, 89900);
-  assert.equal(flipkart("Mega 7", "Coffee brown").identity.colour, "Coffee brown");
-  assert.equal(compareIdentity(source.identity, flipkart("Mega 7", "Coffee brown").identity), "match");
-  assert.equal(compareIdentity(source.identity, flipkart("Mega 7", "Coal Black").identity), "mismatch");
-  assert.equal(compareIdentity(source.identity, flipkart("Mega 8", "Coffee brown").identity), "mismatch");
-  assert.equal(compareIdentity(source.identity, flipkart("Mega 7 Plus", "Coffee brown").identity), "mismatch");
-});
+import { amazonShortUrl, amazonUrl, productId, type CompareEvent } from "../lib/domain.ts";
+import { resolveAmazonLink } from "../lib/providers.ts";
+import { noTrace } from "../lib/telemetry.ts";
+import { amazonPage, flipkartPage } from "./fixtures.ts";
 
 test("Amazon URLs are validated without losing the variant", () => {
   assert.equal(amazonUrl("amazon.in/Havells-Trimmer-Special-Guarantee-BT4001/dp/B0GNRN5619/ref=sr_1?th=1&q=trimmer"), "https://www.amazon.in/dp/B0GNRN5619?th=1");
@@ -51,38 +14,6 @@ test("Amazon URLs are validated without losing the variant", () => {
   assert.equal(amazonUrl("https://amazon.in.example.com/dp/B0HBC8Q28H"), null);
   assert.equal(amazonUrl("https://user:pass@amazon.in/dp/B0HBC8Q28H"), null);
   assert.equal(amazonUrl("https://www.amazon.in/gp/aw/d/B0HBC8Q28H"), "https://www.amazon.in/dp/B0HBC8Q28H");
-  assert.equal(productUrl("https://www.flipkart.com/product/p/itme?pid=TVSHPKR7EZXKSY3J", FLIPKART)?.includes("pid="), true);
-  assert.equal(productUrl("https://www.flipkart.com/search?q=sony", FLIPKART), null);
-});
-
-test("Havells trimmer model labels resolve without chopping model suffixes", () => {
-  const url = "https://www.flipkart.com/havells/p/itmf6f0ee995ef43";
-  const title = "HAVELLS Beard & Hair Trimmer|2-in-1 Special Blade|TypeC Fast Charge|BT4001 Trimmer 90 min Runtime";
-  const text = "# " + title + "\n₹699\nBrand: HAVELLS\nModel Number: Beard & Hair Trimmer|2-in-1 Special Blade|TypeC Fast Charge|BT4001\n"
-    + "Brand Color: Black\nIn The Box: Trimmer, four beard combs, two hair combs, one brush, one oil bottle and a USB cable.";
-  const exact = parseProduct({ url, text, title })!.identity;
-  const different = parseProduct({ url, text: text.replaceAll("BT4001", "BT4001A"), title: title.replace("BT4001", "BT4001A") })!.identity;
-  assert.equal(exact.model, "BT4001");
-  assert.equal(different.model, "BT4001A");
-  assert.equal(compareIdentity(exact, different), "mismatch");
-});
-
-test("the public Power Play NXT name remains available alongside the Amazon variant SKU", () => {
-  const url = "https://www.amazon.in/dp/B0D2HFN2N1";
-  const title = "Bombay Shaving Company Power Play NXT Trimmer for Men";
-  const sku = "APPLIANCES_BEARD_TRIMMER_PWR_PLAYNXT_BL";
-  const source = parseSpidra(url, "400001", {
-    asin: "B0D2HFN2N1", marketplace: "amazon.in", url, title, brand: "Bombay Shaving Company",
-    modelNumber: sku, specifications: { Colour: "Blue" },
-  })!.identity;
-  assert.equal(source.model, sku);
-  assert.equal(source.modelName, "Power Play NXT");
-  const listing = (label: string) => parseProduct({ url: "https://www.bigbasket.com/pd/40344198/trimmer/",
-    title: label, text: "# " + label + "\nBrand: Bombay Shaving Company\n"
-      + "The trimmer includes a detachable blade, multiple comb attachments, a charging cable and a product guide.",
-  })!.identity;
-  assert.equal(compareIdentity(source, listing(title + " - Green")), "mismatch");
-  assert.equal(compareIdentity(source, listing(title)), "unknown");
 });
 
 test("share links follow only an Amazon shortener chain that ends at an India product", async t => {
@@ -122,263 +53,133 @@ test("active-content schemes and raw markup are rejected at the URL boundary", (
   assert.equal(amazonUrl(listing + "?tag=%3Cb%3Etext%3C%2Fb%3E"), listing);
 });
 
-test("exact model and category fields defeat generic near matches", () => {
-  assert.equal(compareIdentity(tv, { ...tv, brand: "SAMSUNG" }), "match");
-  assert.equal(compareIdentity(tv, { ...tv, model: "UA43F5600FUXXL" }), "mismatch");
-  assert.equal(compareIdentity(tv, { ...tv, screen: null }), "unknown");
-  assert.equal(compareIdentity(tv, { ...tv, screen: 32 }), "mismatch");
-  const phone = { ...tv, category: "phone" as const, screen: null, model: "Galaxy A36", ram: 8, storage: 128 };
-  assert.equal(compareIdentity(phone, { ...phone, storage: 256 }), "mismatch");
-  const shoe = { ...tv, category: "sneakers" as const, model: "AB1234-001", colour: "Black", size: "UK 8" };
-  assert.equal(compareIdentity(shoe, { ...shoe, colour: "White" }), "mismatch");
-  assert.equal(compareIdentity(shoe, { ...shoe, size: "UK 9" }), "match");
+test("store product ids are stable across slugs, languages and tracking parameters", () => {
+  assert.equal(productId("flipkart", "https://www.flipkart.com/hi/puma-tee/p/itm83e572b3d911d?pid=TSHGZ4KKGK2VGQEB&lid=x"), "itm83e572b3d911d:TSHGZ4KKGK2VGQEB");
+  assert.equal(productId("croma", "https://www.croma.com/apple-iphone-18-pro/p/324743?srsltid=x"), "324743");
+  assert.equal(productId("myntra", "https://myntra.com/sports-shoes/nike/nike-revolution-8/34806266/buy"), "34806266");
+  assert.equal(productId("croma", "https://croma.com/unboxed/samsung-galaxy-m36-5g-launched"), null);
 });
 
-test("Flipkart price and fee stay separate from the conditional offer", () => {
-  const text = `# Samsung 43 inch Smart TV
-13%
-₹26,990
-+₹186 Protect Promise Fee
-Buy at ₹23,503
-Not available for this Pincode for exchange
-Choose delivery location
-Brand: Samsung
-Model Number: UA43F5650FUXXL
-Screen Size: 43 Inches
-Some additional product information to meet the minimum page length.`;
-  const observed = parseProduct({ title: tv.name, text, url: "https://www.flipkart.com/tv/p/itm1234" })!;
-  assert.equal(observed.offer.price, 2699000);
-  assert.equal(observed.offer.fee, 18600);
-  assert.equal(observed.offer.delivery, "unknown");
-  assert.equal(resultFor(FLIPKART, observed, tv).status, "unverified");
-});
-
-test("Amazon buy-box amount wins over add-ons and checks the observed PIN", () => {
-  const title = "Samsung 43 inch Smart TV UA43F5650FUXXL";
-  const text = `# Add to your order
-₹1,449
-# ${title}
-₹17,990 with savings
-Delivering to Mumbai 400001
-In stock
-Free scheduled delivery tomorrow
-Model Number: UA43F5650FUXXL
-Screen Size: 43 Inches
-{"desktop_buybox_group_1":[{"displayPrice":"₹17,990.00","priceAmount":17990.00}]}`;
-  const observed = parseProduct({ title, text, url: "https://www.amazon.in/dp/B0HBC8Q28H" })!;
-  assert.equal(observed.offer.price, 1799000);
-  assert.equal(observed.offer.delivery, "deliverable");
-  assert.equal(resultFor(FLIPKART, observed, tv).status, "in_stock");
-  const stale = parseProduct({ title, text: text.replace("400001", "500001"), url: observed.url })!;
-  assert.equal(stale.offer.delivery, "unknown");
-  const custom = parseProduct({ title, text: text.replace("400001", "500001"), url: observed.url }, undefined, "500001")!;
-  assert.equal(custom.offer.delivery, "deliverable");
-});
-
-test("Croma headings and values form facts but generic delivery leaves PIN unknown", () => {
-  const text = `Store Locator
-Standard Delivery Available
-Enter Pincode For Delivery Estimates
-## Specifications
-### Manufacturer Details
-* + #### Brand
-  + Samsung
-  + #### Model Number
-  + UA43F5600FUXXL
-  + #### Screen Size in Inches
-  + 43 Inches`;
-  const observed = parseProduct({ title: "Buy Samsung F5600F 43 inch Full HD Smart Tizen TV", text, url: "https://www.croma.com/tv/p/325251" })!;
-  assert.equal(observed.identity.model, "UA43F5600FUXXL");
-  assert.equal(observed.identity.screen, 43);
-  assert.equal(observed.offer.delivery, "unknown");
-  assert.equal(compareIdentity(tv, observed.identity), "mismatch");
-  assert.equal(parseProduct({ title: "Site Maintenance", text, url: observed.url }), null);
-});
-
-test("selected fashion size must be verified before treating an offer as purchasable", () => {
-  const shoe: Identity = { ...tv, category: "sneakers", screen: null, colour: "Black", size: "UK 8" };
-  const offer = { price: 324900, fee: null, stock: "in_stock" as const, delivery: "deliverable" as const,
-    checkedAt: "2026-12-02T08:00:00.000Z", checkedSize: "UK 9" };
-  assert.equal(resultFor(FLIPKART, { url: "", identity: shoe, offer }, shoe).status, "unverified");
-  assert.equal(resultFor(FLIPKART, { url: "", identity: shoe, offer: { ...offer, checkedSize: "UK 8" } }, shoe).status, "in_stock");
-});
-
-test("an Amazon storefront shell is rejected even if the provider returned plenty of navigation text", () => {
-  const storefront = "Amazon shopping menu, sign in, returns and orders, delivery location and generic browsing content.";
-  assert.equal(parseProduct({
-    url: "https://www.amazon.in/dp/B0GXBG2MNF?th=1",
-    title: "Amazon.in",
-    text: storefront.repeat(4),
-  }), null);
-});
-
-test("books match by equivalent ISBNs and reject another edition", () => {
-  const book = (isbn: string) => parseProduct({
-    url: "https://www.amazon.in/dp/0140449132",
-    title: "Crime & Punishment: Penguin Classics",
-    text: "# Crime & Punishment: Penguin Classics\nPaperback\n" + isbn + "\n"
-      + "Product details for this edition of Crime and Punishment, with an introduction and notes. Read the full publication information below.",
-  })!.identity;
-  const source = book("ISBN-10: 0140449132");
-  assert.equal(compareIdentity(source, book("ISBN-13: 9780140449136")), "match");
-  assert.equal(compareIdentity(source, book("ISBN-13: 9780140268867")), "mismatch");
-  assert.equal(compareIdentity(source, book("ISBN-13: 9780140449131")), "unknown");
-});
-
-test("general products require evidence of the selected variant", () => {
-  const item = (size: string, model = "C100") => parseProduct({
-    url: "https://www.amazon.in/dp/B075FBG2MF",
-    title: "Example Aster serum " + size,
-    text: "# Example Aster serum " + size + "\nBrand: Example\nModel Number: " + model + "\n"
-      + "Product details for this selected variant, including how to use it, ingredients, packaging and other manufacturer information.",
-  })!.identity;
-  const source = item("100 ml, Pack of 2");
-  assert.equal(compareIdentity(source, item("100 mL, 2 Pack")), "match");
-  assert.equal(compareIdentity(source, item("200 ml, Pack of 2")), "mismatch");
-  assert.equal(compareIdentity(source, item("100 ml, Pack of 1")), "mismatch");
-  assert.equal(compareIdentity(source, item("100 ml")), "unknown");
-  assert.equal(compareIdentity(source, item("100 ml, Pack of 2", "N/A")), "unknown");
-  assert.equal(categoryOf("Example charger for iPhone 16 Pro"), null);
-  assert.equal(categoryOf("Example case for iPhone 16 Pro"), null);
-  assert.equal(categoryOf("Samsung 43-inch Smart TV 2026 Voice Assistance Remote Control"), "tv");
-});
-
-test("boAt titles identify the marketed model and distinguish neighboring numbers and colours", () => {
-  const source = parseProduct({
-    url: "https://www.amazon.in/dp/B0GXBG2MNF?th=1",
-    title: "boAt 2026 Launch Airdopes Plus 222 with Spatial Audio (Carbon Black)",
-    text: "Product information for Carbon Black.\nModel Number: PP0076\nBrand: boAt\nNumber of Items: 1\n"
-      + "Manufacturer information. Includes the earbuds, wireless charging case, USB cable, product manual and warranty documents.",
-  })!.identity;
-  const candidate = (name: string, colour: string) => parseProduct({
-    url: "https://www.boat-lifestyle.com/products/boat-airdopes-plus-222",
-    title: name,
-    text: "Brand: boAt\nChoose your color: " + colour + "\n"
-      + "Manufacturer information. Includes the earbuds with a charging case, USB cable, product manual and warranty documents."
-      + " Store page with the specifications.",
-  })!.identity;
-  assert.equal(compareIdentity(source, candidate("boAt Airdopes Plus 222 | Wireless Earbuds", "Carbon Black")), "match");
-  assert.equal(compareIdentity(source, candidate("boAt Airdopes Plus 223 | Wireless Earbuds", "Carbon Black")), "mismatch");
-  assert.equal(compareIdentity(source, candidate("boAt Airdopes Plus 222 | Wireless Earbuds", "Ivory White")), "mismatch");
-});
-
-const earbudsUrl = "https://www.amazon.in/dp/B0GXBG2MNF?th=1";
-const earbudsTitle = "boAt 2026 Launch Airdopes Plus 222 with Spatial Audio (Carbon Black)";
-const nativeEarbuds = {
-  asin: "B0GXBG2MNF", marketplace: "amazon.in", url: earbudsUrl, title: earbudsTitle, brand: "boAt",
-  price: 799, currency: "INR", availability: "In stock", deliverTo: "Bengaluru 560001",
-  buyBox: { deliveryEstimate: "FREE delivery tomorrow" },
-  specifications: { "Model Number": "PP0076", "Number of Items": "1" },
-  variations: { dimensions: ["Colour"], options: [
-    { asin: "B0GXBG2MNX", values: ["Ivory White"] }, { asin: "B0GXBG2MNF", values: ["Carbon Black"] },
-  ] },
+const ASIN = "B0FDB9ZCTD";
+const ITM = "itmaaaaaaaaaaaaa";
+const AMAZON = amazonPage(ASIN, ASIN, "Samsung Galaxy M36 5G Mobile (Velvet Black, 8GB RAM, 128GB Storage)",
+  { Brand: "Samsung", "RAM Memory Installed Size": "8 GB", "Memory Storage Capacity": "128 GB", Colour: "Velvet Black", "Item Type Name": "Smartphone" },
+  { [ASIN]: ["8GB + 128GB", "Velvet Black"] }, ["size_name", "color_name"], "Electronics > Mobiles & Accessories > Smartphones");
+const FLIPKART: Record<string, string> = {
+  MOBAAAAAAAAAAAAA: flipkartPage("MOBAAAAAAAAAAAAA", "Samsung M36 5G (Orange Haze / Orange, 128 GB)", { color: "Orange Haze / Orange", "storage+ram": "128 GB + 8 GB" }, "OUT_OF_STOCK",
+    [["Velvet Black / Black", "MOBBBBBBBBBBBBBB", "Scarcity"]]),
+  MOBBBBBBBBBBBBBB: flipkartPage("MOBBBBBBBBBBBBBB", "Samsung M36 5G (Velvet Black / Black, 128 GB)", { color: "Velvet Black / Black", "storage+ram": "128 GB + 6 GB" }, "IN_STOCK",
+    [["128 GB + 8 GB", "MOBCCCCCCCCCCCCC", "OutOfStock"]]),
+  MOBCCCCCCCCCCCCC: flipkartPage("MOBCCCCCCCCCCCCC", "Samsung M36 5G (Velvet Black / Black, 128 GB)", { color: "Velvet Black / Black", "storage+ram": "128 GB + 8 GB" }, "OUT_OF_STOCK"),
 };
+const SEARCH = `<a href="/samsung-m36/p/${ITM}?pid=MOBAAAAAAAAAAAAA">x</a><script>window.__INITIAL_STATE__ = ${JSON.stringify({ a: [{ id: "MOBAAAAAAAAAAAAA", titles: { title: "Samsung M36 5G (Orange Haze, 128 GB)" } }] })};</script>`;
 
-test("Spidra pins the Amazon offer to the requested market, ASIN and delivery location", () => {
-  const amazon = parseSpidra(earbudsUrl, "560001", nativeEarbuds);
-  assert.equal(amazon?.identity.model, "Airdopes Plus 222");
-  assert.equal(amazon?.identity.colour, "Carbon Black");
-  assert.equal(amazon?.offer.price, 79900);
-  assert.equal(amazon?.offer.delivery, "deliverable");
-  assert.equal(parseSpidra(earbudsUrl, "400001", nativeEarbuds)?.offer.delivery, "unknown");
-  assert.equal(parseSpidra(earbudsUrl, "560001", { ...nativeEarbuds, asin: "B0GXBG2MNX" }), null);
-  assert.equal(parseSpidra(earbudsUrl, "560001", { ...nativeEarbuds, currency: "USD" })?.offer.price, null);
-});
+// Croma listings for the M36 search: each page is served by TinyFish or, when TinyFish misses it, by Firecrawl.
+type CromaPages = { pages: Record<string, { colour: string; via: "tinyfish" | "firecrawl" }>; tinyfishCalls: string[][] };
+const cromaName = (colour: string) => `SAMSUNG Galaxy M36 5G (8GB RAM, 128GB, ${colour})`;
+const cromaSpecs = (colour: string) => [["Brand", "Samsung"], ["Mobile Type", "Android Smartphone"], ["Model Series", "Galaxy M36 5G"],
+  ["Internal Storage", "128GB"], ["RAM", "8GB"], ["Brand Color", colour], ["Cellular Technology", "5G"]];
 
-test("the boAt product page uses the exact storefront colour and SKU", async t => {
-  const url = "https://www.boat-lifestyle.com/products/boat-airdopes-plus-222";
-  const identity = parseSpidra(earbudsUrl, "560001", nativeEarbuds)!.identity;
-  t.mock.method(globalThis, "fetch", async (input: string | URL) => {
-    assert.equal(String(input), url + ".js?country=IN&currency=INR");
-    return Response.json({
-      title: "boAt Airdopes Plus 222 | Wireless Earbuds", options: [{ name: "Color", position: 1 }],
-      variants: [
-        { id: 123, options: ["Ivory White"], price: 99900, available: true },
-        { id: 124, options: ["Carbon Black"], price: 79900, available: false },
-      ],
-    });
+function mockProviders(t: test.TestContext, { searchesFail = false, amazon = AMAZON, identity = {} as object, croma = undefined as CromaPages | undefined } = {}) {
+  const judged: string[] = [];
+  for (const key of ["FIRECRAWL_API_KEY", "TAVILY_API_KEY", "SARVAM_API_KEY", "TINYFISH_API_KEY"]) {
+    const saved = process.env[key];
+    process.env[key] = "test";
+    t.after(() => { if (saved === undefined) delete process.env[key]; else process.env[key] = saved; });
+  }
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    if (url.hostname === "api.sarvam.ai") {
+      const task = body.response_format.json_schema.name;
+      judged.push(task);
+      const content = task === "product_identity"
+        ? { brand: "Samsung", model: "Galaxy M36 5G", colour: "Velvet Black", gender: null, details: "", searchNames: [], ...identity }
+        : { match: 0, reason: "M36 5G is the Galaxy M36 5G" };
+      return Response.json({ choices: [{ message: { content: JSON.stringify(content) } }] });
+    }
+    if (url.hostname === "api.firecrawl.dev" && url.pathname === "/v2/scrape" && String(body.url).includes("amazon.in")) {
+      return Response.json({ data: { rawHtml: amazon } });
+    }
+    if (searchesFail && (url.pathname.startsWith("/search") || url.hostname === "api.tavily.com" || url.pathname === "/v2/search" || url.pathname === "/v2/scrape")) {
+      return new Response("busy", { status: 503 });
+    }
+    if (url.hostname === "www.flipkart.com" && url.pathname === "/search") return new Response(SEARCH);
+    if (url.hostname === "www.flipkart.com" && url.pathname === "/x/p/" + ITM) return new Response(FLIPKART[url.searchParams.get("pid") ?? "MOBAAAAAAAAAAAAA"] ?? "", { status: 200 }); // a bare itm serves its default variant
+    if (url.hostname === "api.tavily.com") {
+      const hits = croma && body.include_domains?.includes("croma.com") ? Object.entries(croma.pages) : [];
+      return Response.json({ results: hits.map(([id, page]) => ({ url: "https://www.croma.com/samsung-m36/p/" + id, title: cromaName(page.colour) })) });
+    }
+    if (croma && url.hostname === "api.fetch.tinyfish.ai") {
+      croma.tinyfishCalls.push(body.urls);
+      return Response.json({ results: (body.urls as string[]).flatMap(page => {
+        const id = page.split("/p/")[1], listing = croma.pages[id];
+        return listing?.via === "tinyfish" ? [{ url: page, final_url: page, title: "Buy " + cromaName(listing.colour) + " Online - Croma",
+          text: cromaSpecs(listing.colour).map(([name, value]) => `* + #### ${name}\n  + ${value}`).join("\n"), unmatched_selectors: [".approvalStatus-span-message"] }] : [];
+      }) });
+    }
+    if (croma && url.pathname === "/v2/scrape" && String(body.url).includes("croma.com")) {
+      const id = String(body.url).split("/p/")[1], listing = croma.pages[id];
+      if (listing?.via !== "firecrawl") return new Response("busy", { status: 503 });
+      const features = cromaSpecs(listing.colour).map(([name, value]) => ({ name, featureValues: [{ value }] }));
+      return Response.json({ data: { rawHtml: `<script>window.__INITIAL_DATA__= ${JSON.stringify({ pdpReducer: { pdpData: { code: id, name: cromaName(listing.colour), approvalStatus: "approved", classifications: [{ features }] } } })}</script>` } });
+    }
+    if (url.pathname === "/v2/search") return Response.json({ data: { web: [] } });
+    return new Response("not found", { status: 404 });
   });
-  const observation = await shopifyRead(url, BOAT, identity, AbortSignal.timeout(2000));
-  assert.equal(observation?.url, url + "?variant=124");
-  assert.equal(observation?.offer.price, 79900);
-  assert.equal(observation?.offer.stock, "out_of_stock");
-});
+  return judged;
+}
 
-test("watch codes distinguish variants and a watch category label cannot turn accessories into matches", () => {
-  const casio = parseIdentity("Casio A-158WA-1Q Digital Watch D011", []);
-  assert.equal(compareIdentity(casio, parseIdentity("CASIO A158WA-1DF Digital Watch D011", [])), "match");
-  assert.equal(compareIdentity(casio, parseIdentity("CASIO A-158WA-1Q Digital Watch D013", [])), "mismatch");
-  assert.equal(compareIdentity(casio, parseIdentity("CASIO A158WA-1DF Watch", [])), "unknown");
-  assert.equal(parseIdentity("Watch Strap for Casio A-158WA-1Q D011", ["Product Type: Watch", "Brand: Casio"]).category, null);
-});
-
-test("a Casio comparison finds the public model, keeps Amazon’s page price and checks actual watch listings", async t => {
-  const keys = ["TINYFISH_API_KEY", "FIRECRAWL_API_KEY", "SPIDRA_API_KEY", "DATABASE_URL"] as const;
-  const previous = keys.map(key => process.env[key]);
-  t.after(() => keys.forEach((key, index) => {
-    if (previous[index] === undefined) delete process.env[key];
-    else process.env[key] = previous[index];
-  }));
-  for (const key of keys.slice(0, 3)) process.env[key] = "test-key";
-  delete process.env.DATABASE_URL;
-  const url = "https://www.amazon.in/dp/B000GAYQJ0";
-  const title = "Casio Vintage A-158WA-1Q Digital Grey Dial Unisex Watch Silver Metal Strap (D011)";
-  const casio = "https://www.casio.com/in/watches/casio/product.A158WA-1/";
-  const myntra = "https://www.myntra.com/watches/casio/casio-vintage-men-watch-d011-a-158wa-1q/251023/buy";
-  const flipkart = "https://www.flipkart.com/casio-a-158wa-1df-digital-watch-d011/p/itmf3zhdga85ghju";
-  const accessory = "https://www.flipkart.com/casio-screen-guard/p/itm123";
-  const dial = "CASIO A158WA-1DF Digital Watch D011";
-  const padded = "\n\nMade with a stainless steel band and adjustable clasp. It has a digital display, quartz movement, and a two year limited manufacturer warranty.";
-  const queries: string[] = [];
-  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit) => {
-    const endpoint = new URL(input);
-    if (endpoint.host === "api.spidra.io" && init.method === "POST") {
-      return Response.json({ jobId: "550e8400-e29b-41d4-a716-446655440000" }, { status: 202 });
-    }
-    if (endpoint.host === "api.spidra.io") return Response.json({ status: "completed", result: { content: {
-      asin: "B000GAYQJ0", url, marketplace: "amazon.in", title, brand: "Casio", modelNumber: "451252",
-      availability: "Currently unavailable", deliverTo: "Mumbai 400001",
-    } } });
-    if (endpoint.hostname === "www.myntra.com") return new Response(null, { status: 403 });
-    const body = JSON.parse(init.body as string);
-    if (endpoint.pathname === "/v2/scrape") {
-      if (body.url === myntra) return Response.json({ data: { metadata: { url: myntra, title: "Casio Vintage A-158WA-1Q Watch D011" },
-        markdown: "# Casio Vintage A-158WA-1Q Watch D011\n\n**Selling Price** Rs. 1895\n\nADD TO BAG" + padded } });
-      if (body.url === flipkart && body.maxAge > 0) return Response.json({ data: { metadata: { url: flipkart, title: dial },
-        markdown: "# " + dial + "\n\n₹1,195\n\nBuy at ₹956\n\nStyle Code: D011" + padded } });
-      if (body.url === casio) return Response.json({ data: { metadata: { url: casio, title: "A158WA-1 | CASIO INDIA" },
-        markdown: "# A158WA-1\n\nMRP ₹1,895\n\nIndian Product Code\n\nD011" + padded } });
-      return new Response(null, { status: 404 });
-    }
-    if (endpoint.host === "api.fetch.tinyfish.ai") {
-      const [asked] = body.urls;
-      if (asked === url) return Response.json({ results: [{ url, title: "Casio Vintage A-158WA-1Q Digital Watch",
-        text: "Items you recently viewed\n₹299\n\n# " + title + "\n\n₹1,893.00\n\nM.R.P.: ₹1,895.00\n\nModel Number: 451252" + padded }] });
-      return Response.json({ results: [] });
-    }
-    const { query, location } = body;
-    assert.equal(location, "India");
-    queries.push(query);
-    const web = [accessory, flipkart.replace("www.", ""), myntra, casio].map(url => ({ url }));
-    return Response.json({ success: true, data: { web } });
-  });
+test("a phone walks Flipkart's variant chips to the exact colour and memory, and Croma is honestly not listed", async t => {
+  const judged = mockProviders(t);
   const events: CompareEvent[] = [];
-  await compare(url, AbortSignal.timeout(6000), event => events.push(event));
-  const source = events.filter(e => e.type === "source").at(-1)?.observation;
-  assert.equal(source?.identity.model, "A-158WA-1Q");
-  assert.equal(source?.offer.stock, "out_of_stock");
-  assert.equal(source?.offer.price, null);
-  assert.equal(source?.offer.pagePrice, 189300);
-  assert.equal(queries.length, 2);
-  assert.match(queries[0], /A-158WA-1Q.*D011/);
-  assert.doesNotMatch(queries[0], /451252|site:/);
-  assert.equal(queries[1], "site:flipkart.com " + queries[0]);
-  const results = events.filter(e => e.type === "retailer").map(e => e.result);
-  assert.ok(!results.some(result => result.observation.url === accessory));
-  assert.equal(results.filter(result => result.retailer.host === "flipkart.com").at(-1)?.observation?.offer.price, 119500);
-  assert.equal(results.filter(result => result.retailer.host === "myntra.com").at(-1)?.observation?.offer.price, 189500);
-  assert.equal(results.filter(result => result.retailer.host === "myntra.com").at(-1)?.observation?.offer.stock, "in_stock");
-  const official = results.filter(result => result.retailer.host === "casio.com").at(-1)?.observation?.offer;
-  assert.equal(official?.price, null);
-  assert.equal(official?.mrp, 189500);
+  await compare("https://www.amazon.in/dp/" + ASIN, AbortSignal.timeout(10_000), event => events.push(event), { cache: memoryCache(), trace: noTrace });
+  const results = Object.fromEntries(events.flatMap(e => e.type === "platform" ? [[e.platform, e.result]] : []));
+  assert.equal(events[0].type, "source");
+  assert.deepEqual(results.flipkart, { state: "out_of_stock", url: "https://www.flipkart.com/x/p/" + ITM + "?pid=MOBCCCCCCCCCCCCC",
+    title: "Samsung M36 5G (Velvet Black / Black, 128 GB)", price: 16325 });
+  assert.deepEqual(results.croma, { state: "not_listed" });
+  assert.deepEqual(judged, ["product_identity", "same_product"]);
+});
+
+test("when every search path fails the card says Couldn't check, never Not listed", async t => {
+  mockProviders(t, { searchesFail: true });
+  const events: CompareEvent[] = [];
+  await compare("https://www.amazon.in/dp/" + ASIN, AbortSignal.timeout(10_000), event => events.push(event), { cache: memoryCache(), trace: noTrace });
+  const states = events.flatMap(e => e.type === "platform" ? [[e.platform, e.result.state]] : []);
+  assert.deepEqual(Object.fromEntries(states), { flipkart: "couldnt_check", croma: "couldnt_check" });
+});
+
+test("shortlist ranking: a distinctive model word beats colour-only matches, and a stated screen size breaks ties", async () => {
+  const { rank } = await import("../lib/compare.ts");
+  const item = (platform: "myntra" | "flipkart", id: string, title: string, colour?: string) => ({ platform, id, url: "https://x/" + id, title, ...(colour ? { colour } : {}) });
+  const identity = { title: "", codes: [], colourFamily: null, ramGb: null, storageGb: null, screenInches: null, network: null };
+  const jersey = { ...identity, category: "apparel" as const, brand: "PUMA", model: "teamLIGA Jersey", colour: "Pepper Green-White", gender: "men" as const };
+  const myntra = rank(jersey, [[item("myntra", "1", "Puma teamULTIMATE Men's Football Jersey", "Green"), item("myntra", "2", "Puma King Extravaganza V-Neck Jersey", "Green"),
+    item("myntra", "3", "Puma teamCUP Men's Slim Fit Jersey", "Green")], [item("myntra", "4", "Puma teamLIGA Men's Regular Fit Football Jersey")]]);
+  assert.equal(myntra[0].id, "4");
+  const tv = { ...identity, category: "tv" as const, brand: "Sony", model: "BRAVIA 2M2", colour: null, gender: null, screenInches: 55 };
+  const flipkart = rank(tv, [[item("flipkart", "itm1", "SONY BRAVIA 2M2 108 cm (43 inch) LED TV"), item("flipkart", "itm2", "SONY BRAVIA 2M2 139 cm (55 inch) LED TV")]]);
+  assert.equal(flipkart[0].id, "itm2");
+});
+
+test("shoes whose Amazon colour is unknown are Couldn't check on every platform, and the source isn't cached", async t => {
+  const shoe = amazonPage("B0DPHV2SVJ", "B0DPHV2SVJ", "Nike Mens Revolution 8 Running Shoes", { Brand: "Nike", Department: "Men" }, {}, [], "Shoes > Men's Shoes > Sports Shoes");
+  mockProviders(t, { amazon: shoe, identity: { brand: "Nike", model: "Revolution 8", colour: null, gender: "men" } });
+  const events: CompareEvent[] = [];
+  const cache = memoryCache();
+  await compare("https://www.amazon.in/dp/B0DPHV2SVJ", AbortSignal.timeout(10_000), event => events.push(event), { cache, trace: noTrace });
+  const states = Object.fromEntries(events.flatMap(e => e.type === "platform" ? [[e.platform, e.result.state]] : []));
+  assert.deepEqual(states, { flipkart: "couldnt_check", myntra: "couldnt_check" });
+  assert.equal(await cache.get("source:v1:B0DPHV2SVJ"), null);
+});
+
+test("Croma pages are read in one TinyFish call, and a page TinyFish misses is read through Firecrawl", async t => {
+  const croma: CromaPages = { pages: { "300001": { colour: "Velvet Black", via: "firecrawl" }, "300002": { colour: "Orange Haze", via: "tinyfish" } }, tinyfishCalls: [] };
+  mockProviders(t, { croma });
+  const events: CompareEvent[] = [];
+  await compare("https://www.amazon.in/dp/" + ASIN, AbortSignal.timeout(10_000), event => events.push(event), { cache: memoryCache(), trace: noTrace });
+  const results = Object.fromEntries(events.flatMap(e => e.type === "platform" ? [[e.platform, e.result]] : []));
+  assert.deepEqual(results.croma, { state: "in_stock", url: "https://www.croma.com/x/p/300001", title: cromaName("Velvet Black") });
+  assert.deepEqual(croma.tinyfishCalls.map(urls => urls.length), [2]);
 });

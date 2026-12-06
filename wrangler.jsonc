@@ -22,7 +22,7 @@
       "name": "COMPARE_LIMIT",
       "namespace_id": "273602",
       "simple": {
-        "limit": 4,
+        "limit": 30,
         "period": 60
       }
     }

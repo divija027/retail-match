@@ -1,3 +1,7 @@
+---
+status: superseded by ADR-0002
+---
+
 # 0001. Require product-page evidence for exact matches
 
 Search results can include similar products, accessories and different variants. The app builds a query from the Amazon product details, with optional LLM assistance. Firecrawl provides the first five web results for India and the first five results of a dedicated Flipkart search. Each search starts checking its distinct retailer listings as soon as it returns. Verified matches stream as they are found and stay visible if a search fails or the comparison times out.

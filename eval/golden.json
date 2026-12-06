@@ -1,0 +1,408 @@
+{
+  "source": "Scruge reviewers' hand-checked results (Product Matcher Review), December 2026",
+  "states": "in_stock | out_of_stock | listed (stock not recorded) | not_listed",
+  "cases": [
+    {
+      "name": "Samsung Galaxy M36 5G, Velvet Black, 8 GB, 128 GB",
+      "category": "phone",
+      "amazon": "https://www.amazon.in/dp/B0FDB9ZCTD",
+      "flipkart": {
+        "state": "out_of_stock",
+        "ids": [
+          "itmf77ec4e8758a8"
+        ],
+        "pids": [
+          "MOBHEYY2PZTXHNZQ"
+        ]
+      },
+      "croma": {
+        "state": "not_listed"
+      }
+    },
+    {
+      "name": "Samsung Galaxy A55 5G, Awesome Iceblue, 8 GB, 128 GB",
+      "category": "phone",
+      "amazon": "https://www.amazon.in/dp/B0CWPC2W5V",
+      "flipkart": {
+        "state": "out_of_stock",
+        "ids": [
+          "itm0bb662185bcc4"
+        ],
+        "pids": [
+          "MOBGYT2HX4A4QAWW"
+        ]
+      },
+      "croma": {
+        "state": "listed",
+        "ids": [
+          "305489"
+        ],
+        "today": "not_listed",
+        "why": "Croma page 305489 is now approvalStatus=discontinued; agreed rule: discontinued = Not listed"
+      }
+    },
+    {
+      "name": "REDMI A7 Pro 5G, Black, 4 GB, 64 GB",
+      "category": "phone",
+      "amazon": "https://www.amazon.in/dp/B0GS5SM6JR",
+      "flipkart": {
+        "state": "in_stock",
+        "ids": [
+          "itm88c66032a6b5e"
+        ],
+        "pids": [
+          "MOBHMJQCVDFJWJCY"
+        ]
+      },
+      "croma": {
+        "state": "not_listed"
+      }
+    },
+    {
+      "name": "Apple iPhone 18 Pro, Silver, 512 GB",
+      "category": "phone",
+      "amazon": "https://www.amazon.in/dp/B0HJB3GZ2C",
+      "flipkart": {
+        "state": "in_stock",
+        "ids": [
+          "itm5f321763cbf7a"
+        ],
+        "pids": [
+          "MOBHR2GUGZZMYBAH"
+        ]
+      },
+      "croma": {
+        "state": "in_stock",
+        "ids": [
+          "324743"
+        ]
+      }
+    },
+    {
+      "name": "vivo Y31 5G, Blush Red, 6 GB, 128 GB",
+      "category": "phone",
+      "amazon": "https://www.amazon.in/dp/B0H3KZHC8L",
+      "flipkart": {
+        "state": "out_of_stock",
+        "ids": [
+          "itm5337e173eced8"
+        ],
+        "pids": [
+          "MOBHZF4TAYFSRQNS"
+        ]
+      },
+      "croma": {
+        "state": "not_listed",
+        "reject": [
+          "322940",
+          "318686"
+        ]
+      }
+    },
+    {
+      "name": "Sony BRAVIA 2M2 55 inch, K-55S25BM2",
+      "category": "tv",
+      "amazon": "https://www.amazon.in/dp/B0F7X5FC43",
+      "flipkart": {
+        "state": "in_stock",
+        "ids": [
+          "itm170167561d8cd",
+          "itm1cd960c7e4e3c"
+        ],
+        "pids": [
+          "TVSHBYPVKBF9EK74"
+        ],
+        "why": "the reviewers accepted K-55S25EM2 (retailer letter E) for Amazon K-55S25BM2; itm1cd960c7e4e3c is K-55S25M2, the same BRAVIA 2M2 55 inch without the retailer letter (agreed rule: marketed model, not SKU; verified 2026-12-06)"
+      },
+      "croma": {
+        "state": "in_stock",
+        "ids": [
+          "316615"
+        ]
+      }
+    },
+    {
+      "name": "Sony BRAVIA 2M2 43 inch, K-43S22M2",
+      "category": "tv",
+      "amazon": "https://www.amazon.in/dp/B0F7WVPWG8",
+      "flipkart": {
+        "state": "in_stock",
+        "ids": [
+          "itmfcc0fa647a566",
+          "itm3805e76c12d48"
+        ],
+        "pids": [
+          "TVSHBYPVUQVUZHPT",
+          "TVSHE36UENEZGYNR"
+        ]
+      },
+      "croma": {
+        "state": "in_stock",
+        "ids": [
+          "316033"
+        ]
+      }
+    },
+    {
+      "name": "LG 43 inch NU87 AI Series Nano 4K, 43NU870BPLA",
+      "category": "tv",
+      "amazon": "https://www.amazon.in/dp/B0GTZ9TSDJ",
+      "flipkart": {
+        "state": "in_stock",
+        "ids": [
+          "itm3ff016445103c",
+          "itm9589c6f597e61"
+        ],
+        "pids": [
+          "TVSHMYS2GZCZEZH4"
+        ]
+      },
+      "croma": {
+        "state": "in_stock",
+        "ids": [
+          "323496"
+        ]
+      }
+    },
+    {
+      "name": "Xiaomi 32 inch F Series HD Ready Fire TV",
+      "category": "tv",
+      "amazon": "https://www.amazon.in/dp/B0F3JM1YP5",
+      "flipkart": {
+        "state": "in_stock",
+        "ids": [
+          "itm06c5e7af5cb97"
+        ],
+        "pids": [
+          "TVSHAVSFZG7ZNMTF"
+        ]
+      },
+      "croma": {
+        "state": "not_listed"
+      }
+    },
+    {
+      "name": "Samsung 43 inch Crystal UHD 4K Vision AI 2026",
+      "category": "tv",
+      "amazon": "https://www.amazon.in/dp/B0GXB76VRW",
+      "flipkart": {
+        "state": "not_listed"
+      },
+      "croma": {
+        "state": "not_listed"
+      }
+    },
+    {
+      "name": "Converse Chuck Taylor All Star Ox, Black, low-top (M9166)",
+      "category": "sneakers",
+      "amazon": "https://www.amazon.in/dp/B0000ATCP4",
+      "flipkart": {
+        "state": "in_stock",
+        "ids": [
+          "itmf3xnhhf46aeej"
+        ],
+        "pids": [
+          "SHOEWUYGMG2PKNZZ"
+        ]
+      },
+      "myntra": {
+        "state": "in_stock",
+        "ids": [
+          "23059432"
+        ]
+      }
+    },
+    {
+      "name": "Nike Women's Court Vision Alta",
+      "category": "sneakers",
+      "amazon": "https://www.amazon.in/dp/B0GSRDSKYD",
+      "flipkart": {
+        "state": "listed",
+        "ids": [
+          "itm2c3c4b3deffdc"
+        ],
+        "pids": [
+          "SHOHQDGJ3RDSJHUP"
+        ]
+      },
+      "myntra": {
+        "state": "listed",
+        "ids": [
+          "45376546"
+        ]
+      }
+    },
+    {
+      "name": "Skechers Women's Uno Lite Lighter One",
+      "category": "sneakers",
+      "amazon": "https://www.amazon.in/dp/B0CJ55P4M8",
+      "flipkart": {
+        "state": "out_of_stock",
+        "ids": [
+          "itm5cf439bc9082d",
+          "itm5afb605967c23",
+          "itm8a3e9728cff1e",
+          "itme1ef319e1c41b",
+          "itm53692b383427e"
+        ],
+        "pids": [
+          "SHOGZ6TCF7MK6ZMR",
+          "SHOGWERJ6DVCJDXX"
+        ],
+        "why": "duplicate listings of 177288-MVE (Mauve, women) disagree on stock: itm53692b383427e defaults to size 7 in stock, the reviewers listings default to sold-out sizes; either state is true for the listing linked (verified 2026-12-06)",
+        "today": "listed"
+      },
+      "myntra": {
+        "state": "in_stock",
+        "ids": [
+          "26282022"
+        ]
+      }
+    },
+    {
+      "name": "Nike Men's Revolution 8 Running Shoes",
+      "category": "sneakers",
+      "amazon": "https://www.amazon.in/dp/B0DPHV2SVJ",
+      "flipkart": {
+        "state": "out_of_stock",
+        "ids": [
+          "itm6aea77089d15d"
+        ],
+        "unstable": "Amazon no longer shows the linked child; reviewers matched the colour Amazon displayed to them (Desert Khaki)",
+        "pids": [
+          "SHOHZJFVXVHCCHSH"
+        ]
+      },
+      "myntra": {
+        "state": "out_of_stock",
+        "ids": [
+          "43109452"
+        ],
+        "today": "couldnt_check",
+        "why": "sold-out colours are hidden from Myntra and web search; agreed rule: Couldn't check"
+      }
+    },
+    {
+      "name": "adidas Women's Breaknet 3.0",
+      "category": "sneakers",
+      "amazon": "https://www.amazon.in/dp/B0GFN1LBFG",
+      "flipkart": {
+        "state": "not_listed"
+      },
+      "myntra": {
+        "state": "in_stock",
+        "ids": [
+          "38793823"
+        ]
+      }
+    },
+    {
+      "name": "adidas Manchester United 24/25 Home Jersey",
+      "category": "apparel",
+      "amazon": "https://www.amazon.in/dp/B0D9JYRZGB",
+      "flipkart": {
+        "state": "listed",
+        "ids": [
+          "itm7c11def2232b6"
+        ],
+        "pids": [
+          "TSHH3S98W2G7ZEQD"
+        ]
+      },
+      "myntra": {
+        "state": "listed",
+        "ids": [
+          "30777713"
+        ]
+      }
+    },
+    {
+      "name": "adidas Men's TIRO 23 Jersey, Team Navy Blue and White",
+      "category": "apparel",
+      "amazon": "https://www.amazon.in/dp/B0B4CZWYTH",
+      "flipkart": {
+        "state": "listed",
+        "ids": [
+          "itmc1a604341ed7d"
+        ],
+        "pids": [
+          "TSHHJQNBGZWZ2PCP"
+        ]
+      },
+      "myntra": {
+        "state": "listed",
+        "ids": [
+          "39599644"
+        ]
+      }
+    },
+    {
+      "name": "Puma Men's teamLIGA Football Jersey",
+      "category": "apparel",
+      "amazon": "https://www.amazon.in/dp/B09167TMLD",
+      "flipkart": {
+        "state": "out_of_stock",
+        "ids": [
+          "itm83e572b3d911d"
+        ],
+        "pids": [
+          "TSHGZ4KKHNQNVXCR"
+        ]
+      },
+      "myntra": {
+        "state": "in_stock",
+        "ids": [
+          "28683750"
+        ]
+      }
+    },
+    {
+      "name": "Puma Men's Essential Polo T-Shirt",
+      "category": "apparel",
+      "amazon": "https://www.amazon.in/dp/B0DDTH33PL",
+      "flipkart": {
+        "state": "in_stock",
+        "ids": [
+          "itm5ae94aaeef3a3",
+          "itmc1afbcfe7e7fa"
+        ],
+        "why": "itmc1afbcfe7e7fa has the same style code 68709349 in Team Regal Red and is in stock; the reviewers listing now has only 3XL/4XL, sold out (verified 2026-12-06)",
+        "pids": [
+          "TSHH4D2FYHVKU2FM"
+        ]
+      },
+      "myntra": {
+        "state": "in_stock",
+        "ids": [
+          "30850258",
+          "24171074"
+        ]
+      }
+    },
+    {
+      "name": "Levi's 025 Men's Cotton T-Shirt, Black",
+      "category": "apparel",
+      "amazon": "https://www.amazon.in/dp/B07XK9H5KF",
+      "flipkart": {
+        "state": "in_stock",
+        "ids": [
+          "itm2602a736e70e8",
+          "itmddccd73aef48f"
+        ],
+        "pids": [
+          "TSHFZ24BEVUACXF8"
+        ],
+        "why": "same article #025-T SHIRT-BLK (RED)-P1, Black (Red): duplicate seller listing (verified 2026-12-06)"
+      },
+      "myntra": {
+        "state": "in_stock",
+        "ids": [
+          "12027432",
+          "20201288"
+        ],
+        "why": "20201288 carries the identical product description (Levi's 025 round-neck T-shirt from the 300LS series, black): a second Myntra listing of the same tee (verified 2026-12-06)"
+      }
+    }
+  ],
+  "notes": "Optional per-platform fields: pids (accepted Flipkart variant ids), today (what live evidence on 2026-12-05 predicts under the agreed rules) with why, unstable (expected value depends on what Amazon displayed to the reviewer)."
+}

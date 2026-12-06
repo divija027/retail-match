@@ -1,151 +1,73 @@
 "use client";
 
 import { useRef, useState, type FormEvent } from "react";
-import { AMAZON_LINK_ERROR, amazonShortUrl, amazonUrl, PIN, PIN_FORMAT, type CompareEvent, type Observation, type Offer, type Result } from "../lib/domain.ts";
+import {
+  AMAZON_LINK_ERROR, amazonShortUrl, amazonUrl, CATEGORY_NAME, PLATFORM_NAME, PLATFORMS,
+  type CompareEvent, type Platform, type PlatformResult, type Source,
+} from "../lib/domain.ts";
 
-const money = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 });
-const timestamp = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" });
-const statuses = {
-  in_stock: "In stock",
-  out_of_stock: "Out of stock",
-  not_deliverable: "Doesn’t deliver here",
-  unverified: "Availability unverified",
-};
+const money = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
+const LABEL = { in_stock: "In stock", out_of_stock: "Out of stock", not_listed: "Not listed", couldnt_check: "Couldn’t check" };
+const MARK = { in_stock: "●", out_of_stock: "●", not_listed: "○", couldnt_check: "!" };
 
-function Price({ observation }: { observation: Observation }) {
-  const { offer } = observation;
-  if (offer.price === null) return (
-    <div>
-      <p className="price-unavailable">{offer.pagePrice !== undefined ? "Live price unavailable" : offer.mrp !== undefined ? "Selling price unavailable" : "Price unavailable"}</p>
-      {offer.pagePrice !== undefined && <p className="detail">Page price {money.format(offer.pagePrice / 100)}</p>}
-      {offer.mrp !== undefined && <p className="detail">MRP {money.format(offer.mrp / 100)}</p>}
-    </div>
-  );
-  return (
-    <div>
-      <p className="price">{money.format(offer.price / 100)}</p>
-      {offer.fee !== null && offer.fee > 0 && <p className="detail">+ {money.format(offer.fee / 100)} listed fee</p>}
-    </div>
-  );
-}
-
-function verifiedTotal(offer: Offer | undefined) {
-  if (!offer || offer.stock !== "in_stock" || offer.delivery !== "deliverable") return null;
-  return offer.price !== null && offer.fee !== null ? offer.price + offer.fee : null;
-}
-
-function AmazonCard({ source }: { source: Observation }) {
-  const { model, watchCode, screen, ram, storage, colour, size } = source.identity;
-  const facts = [model, watchCode, screen && screen + " inch", ram && ram + " GB RAM", storage && storage + " GB storage",
-    colour, size && "Size " + size].filter(Boolean);
-  const { stock, delivery } = source.offer;
-  const deliveryText = {
-    deliverable: "Delivers to this PIN",
-    restricted: "Doesn’t deliver to this PIN",
-    unknown: "Delivery to this PIN unverified",
-  }[delivery];
-  const availability = [stock === "unknown" ? null : statuses[stock], deliveryText].filter(Boolean).join(" · ");
+function SourceCard({ source }: { source: Source }) {
+  const { identity } = source;
+  const storage = identity.storageGb && (identity.storageGb >= 1024 ? identity.storageGb / 1024 + " TB" : identity.storageGb + " GB");
+  const facts = [identity.category && CATEGORY_NAME[identity.category], identity.brand, identity.model,
+    identity.ramGb && identity.ramGb + " GB RAM", storage, identity.screenInches && identity.screenInches + " inch",
+    identity.colour, identity.gender].filter(Boolean);
   return (
     <section className="card source-card" aria-labelledby="source-name">
       <div>
         <p className="store-label">Amazon India</p>
-        <h2 id="source-name">{source.identity.name}</h2>
+        <h2 id="source-name">{identity.title}</h2>
         {facts.length > 0 && <p className="facts">{facts.join(" · ")}</p>}
-        <p className="detail">{availability}</p>
+        {source.note && <p className="detail">{source.note}</p>}
         <a href={source.url} target="_blank" rel="noreferrer">Open Amazon listing <span aria-hidden="true">↗</span></a>
       </div>
-      <Price observation={source} />
     </section>
   );
 }
 
-function Card({ result, source }: { result: Result; source?: Observation }) {
-  const { retailer, observation, status, reason } = result;
-  const amazonTotal = verifiedTotal(source?.offer);
-  const retailerTotal = status === "in_stock" ? verifiedTotal(observation.offer) : null;
-  const delta = amazonTotal !== null && retailerTotal !== null ? retailerTotal - amazonTotal : null;
+function PlatformCard({ platform, result, onRetry }: { platform: Platform; result?: PlatformResult; onRetry(): void }) {
+  const name = PLATFORM_NAME[platform];
+  if (!result) {
+    return (
+      <article className="card retailer-card" aria-busy="true">
+        <div className="retailer-head"><h3>{name}</h3><span className="status">Checking…</span></div>
+        <p className="detail">Searching {name} and checking each listing.</p>
+      </article>
+    );
+  }
   return (
-    <article className="card retailer-card">
+    <article className={"card retailer-card result-" + result.state}>
       <div className="retailer-head">
-        <h3>{retailer.name}</h3>
-        <span className={"status " + status}>{statuses[status]}</span>
+        <h3>{name}</h3>
+        <span className={"status " + result.state}><span aria-hidden="true">{MARK[result.state]} </span>{LABEL[result.state]}</span>
       </div>
-      <p className="detail">{observation.identity.name}</p>
-      <Price observation={observation} />
-      {delta !== null && <p className="detail">{delta === 0 ? "Same total as Amazon"
-        : money.format(Math.abs(delta) / 100) + (delta < 0 ? " less than Amazon" : " more than Amazon")}</p>}
-      {reason && <p className="detail">{reason}</p>}
-      <div className="card-footer">
-        <a href={observation.url} target="_blank" rel="noreferrer">Open product <span aria-hidden="true">↗</span></a>
-        <span className="detail">{timestamp.format(new Date(observation.offer.checkedAt))} IST</span>
-      </div>
+      {(result.state === "in_stock" || result.state === "out_of_stock") && (
+        <>
+          <p className="detail">{result.title}</p>
+          {result.price !== undefined && <p className="price">{money.format(result.price)}</p>}
+          <div className="card-footer">
+            <a href={result.url} target="_blank" rel="noreferrer">Open on {name} <span aria-hidden="true">↗</span></a>
+          </div>
+        </>
+      )}
+      {result.state === "not_listed" && <p className="detail">{name} doesn’t sell this product.</p>}
+      {result.state === "couldnt_check" && (
+        <>
+          <p className="detail">{result.reason}</p>
+          <button type="button" className="retry" onClick={onRetry}>Retry</button>
+        </>
+      )}
     </article>
   );
 }
 
-function DeliveryLocation({ pin, onChange }: { pin: string; onChange(value: string): void }) {
-  const [locating, setLocating] = useState(false);
-  const [locationMessage, setLocationMessage] = useState("");
-  const locationRequest = useRef(0);
-
-  async function detectLocation() {
-    const attempt = ++locationRequest.current;
-    setLocating(true);
-    setLocationMessage("");
-    try {
-      if (!navigator.geolocation) throw new Error("Location unavailable");
-      const { coords } = await new Promise<GeolocationPosition>((resolve, reject) =>
-        navigator.geolocation.getCurrentPosition(resolve, reject, { maximumAge: 60_000, timeout: 7000 }));
-      if (attempt !== locationRequest.current) return;
-      const endpoint = new URL("https://api.bigdatacloud.net/data/reverse-geocode-client");
-      endpoint.search = new URLSearchParams({
-        latitude: coords.latitude.toFixed(4), longitude: coords.longitude.toFixed(4), localityLanguage: "en",
-      }).toString();
-      const response = await fetch(endpoint, { referrerPolicy: "no-referrer", signal: AbortSignal.timeout(4500) });
-      if (!response.ok) throw new Error("PIN lookup failed");
-      const result: { countryCode?: string; postcode?: string } = await response.json();
-      if (result.countryCode !== "IN" || typeof result.postcode !== "string" || !PIN_FORMAT.test(result.postcode.trim())) {
-        throw new Error("No Indian PIN found");
-      }
-      if (attempt === locationRequest.current) {
-        onChange(result.postcode.trim());
-        setLocationMessage("Confirm the detected PIN before comparing.");
-      }
-    } catch {
-      if (attempt === locationRequest.current) setLocationMessage("Location unavailable. Enter a PIN or leave it blank for Mumbai.");
-    } finally {
-      if (attempt === locationRequest.current) setLocating(false);
-    }
-  }
-
-  function enterPin(event: React.ChangeEvent<HTMLInputElement>) {
-    locationRequest.current++;
-    setLocating(false);
-    setLocationMessage("");
-    onChange(event.target.value);
-  }
-
-  return (
-    <div className="location-field">
-      <label htmlFor="delivery-pin">Delivery PIN <span className="detail">(optional)</span></label>
-      <div className="location-row">
-        <input id="delivery-pin" name="pin" type="text" inputMode="numeric" autoComplete="postal-code"
-          placeholder={PIN} maxLength={6} value={pin} aria-describedby="pin-hint" onChange={enterPin} />
-        <button type="button" className="retry" disabled={locating} onClick={() => void detectLocation()}>
-          {locating ? "Finding PIN…" : "Use my location"}
-        </button>
-      </div>
-      <p className="detail" id="pin-hint" role="status">
-        {locationMessage || "Defaults to Mumbai 400001. Location lookup shares approximate coordinates with BigDataCloud."}
-      </p>
-    </div>
-  );
-}
-
-async function readComparison(url: string, pin: string, signal: AbortSignal, emit: (event: CompareEvent) => void) {
+async function readComparison(url: string, signal: AbortSignal, emit: (event: CompareEvent) => void) {
   const response = await fetch("/api/compare", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url, pin }), signal,
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }), signal,
   });
   if (!response.ok) {
     const payload: { error?: string } = await response.json().catch(() => ({}));
@@ -173,40 +95,32 @@ async function readComparison(url: string, pin: string, signal: AbortSignal, emi
 
 export default function Home() {
   const [input, setInput] = useState("");
-  const [pin, setPin] = useState("");
-  const [checkedPin, setCheckedPin] = useState(PIN);
-  const [source, setSource] = useState<Observation>();
-  const [results, setResults] = useState<Record<number, Result>>({});
-  const [similar, setSimilar] = useState<Result[]>([]);
+  const [link, setLink] = useState("");
+  const [source, setSource] = useState<Source>();
+  const [results, setResults] = useState<Partial<Record<Platform, PlatformResult>>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
 
-  async function run(url: string, requestedPin: string) {
+  async function run(url: string) {
     request.current?.abort();
     const active = new AbortController();
     request.current = active;
+    setLink(url);
     setError("");
     setLoading(true);
-    setCheckedPin(requestedPin);
     setSource(undefined);
     setResults({});
-    setSimilar([]);
     try {
-      await readComparison(url, requestedPin, active.signal, event => {
-        if (event.type === "source") setSource(event.observation);
-        if (event.type === "retailer") {
-          setResults(previous => ({ ...previous, [event.position]: event.result }));
-        }
-        if (event.type === "similar") setSimilar(event.results);
+      await readComparison(url, active.signal, event => {
+        if (event.type === "source") setSource(event.source);
+        if (event.type === "platform") setResults(previous => ({ ...previous, [event.platform]: event.result }));
         if (event.type === "error") setError(event.message);
       });
     } catch (failure) {
       if (!active.signal.aborted) setError(failure instanceof Error ? failure.message : "Comparison failed. Try again.");
     } finally {
-      if (request.current === active) {
-        setLoading(false);
-      }
+      if (request.current === active) setLoading(false);
     }
   }
 
@@ -214,55 +128,45 @@ export default function Home() {
     event.preventDefault();
     const url = amazonUrl(input) ?? amazonShortUrl(input);
     if (!url) {
-      setError(AMAZON_LINK_ERROR);
-      return;
+      setSource(undefined); // don't leave an earlier link's results under the error
+      setResults({});
+      return setError(AMAZON_LINK_ERROR);
     }
-    const requestedPin = pin.trim() || PIN;
-    if (!PIN_FORMAT.test(requestedPin)) {
-      setError("Enter a valid 6-digit Indian PIN.");
-      return;
-    }
-    void run(url, requestedPin);
+    void run(url);
   }
 
-  const matches = Object.values(results);
-  const showingSimilar = !loading && matches.length === 0 && similar.length > 0;
-  const listings = showingSimilar ? similar : matches;
+  const platforms = source?.identity.category ? PLATFORMS[source.identity.category] : [];
   return (
     <main className="shell">
-      <header className="brand-bar">
-        <span className="wordmark">Retail Match</span>
-        <span className="pin">{checkedPin === PIN ? "Mumbai" : "Delivery PIN"} <strong>{checkedPin}</strong></span>
-      </header>
+      <header className="brand-bar"><span className="wordmark">Retail Match</span></header>
       <section className="intro">
         <h1>Find the same product.</h1>
-        <p>Compare products from Amazon India with other Indian stores.</p>
+        <p>Paste an Amazon India link for a smartphone, TV, pair of sneakers, or T-shirt, polo or jersey. We check Flipkart, Croma and Myntra for the exact same product.</p>
         <form onSubmit={submit}>
           <label htmlFor="product-url">Amazon India product link</label>
           <div className="url-row">
             <input id="product-url" type="text" inputMode="url" name="url" autoComplete="off" placeholder="https://www.amazon.in/dp/…" required
               maxLength={2500} value={input} onChange={event => setInput(event.target.value)} />
-            <button type="submit">Compare <span aria-hidden="true">→</span></button>
+            <button type="submit" disabled={loading}>Compare <span aria-hidden="true">→</span></button>
           </div>
-          <DeliveryLocation pin={pin} onChange={setPin} />
         </form>
       </section>
       {loading && !source && <p className="feedback" role="status">Reading the Amazon listing…</p>}
       {error && <p className="feedback error" role="alert">{error}</p>}
       {source && (
         <div className="results" aria-live="polite">
-          <AmazonCard source={source} />
-          <section aria-labelledby="comparison-title">
-            <h2 className="section-heading" id="comparison-title">{showingSimilar ? "Similar products" : "Matching listings"}</h2>
-            {loading && <p className="feedback" role="status">Checking Flipkart and the top search results…</p>}
-            {showingSimilar && <p className="feedback">No exact match was verified.</p>}
-            {!loading && !error && listings.length === 0 && <p className="feedback">No matching or similar listings verified in the search results.</p>}
-            {listings.length > 0 && (
-              <div className="cards">{listings.map(result => (
-                <Card key={result.observation.url} result={result} source={showingSimilar ? undefined : source} />
-              ))}</div>
-            )}
-          </section>
+          <SourceCard source={source} />
+          {platforms.length > 0 && (
+            <section aria-labelledby="comparison-title">
+              <h2 className="section-heading" id="comparison-title">On other platforms</h2>
+              <div className="cards">
+                {platforms.map(platform => (
+                  <PlatformCard key={platform} platform={platform} result={results[platform] ?? (loading ? undefined : { state: "couldnt_check", reason: "The check didn’t finish." })}
+                    onRetry={() => void run(link)} />
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       )}
     </main>

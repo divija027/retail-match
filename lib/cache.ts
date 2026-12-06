@@ -1,32 +1,33 @@
-import { neon } from "@neondatabase/serverless";
-import { within } from "./providers.ts";
+export type Cache = {
+  get<T>(key: string): Promise<T | null>;
+  put(key: string, value: unknown, ttlSeconds: number): Promise<void>;
+};
+export type KV = {
+  get(key: string, type: "json"): Promise<unknown>;
+  put(key: string, value: string, options: { expirationTtl: number }): Promise<void>;
+};
 
-export function cache(signal: AbortSignal) {
-  const connection = process.env.DATABASE_URL;
-  const sql = () => connection ? neon(connection, { fetchOptions: { signal: within(signal, 650) } }) : null;
+// Fail-open: a cache outage only costs speed, never an answer.
+export function kvCache(kv: KV): Cache {
   return {
-    async get<T>(key: string): Promise<T | undefined> {
-      try {
-        const client = sql();
-        if (!client) return undefined;
-        const rows = await client`SELECT payload FROM comparison_cache WHERE cache_key = ${key} AND expires_at > now()`;
-        return rows[0]?.payload as T | undefined;
-      } catch {
-        return undefined;
-      }
+    async get<T>(key: string) {
+      try { return await kv.get(key, "json") as T | null; } catch { return null; }
     },
-    async set(key: string, value: unknown, expiresInSeconds: number) {
-      try {
-        const client = sql();
-        if (!client) return;
-        await client`INSERT INTO comparison_cache (cache_key, payload, expires_at)
-          VALUES (${key}, ${JSON.stringify(value)}::jsonb, now() + ${expiresInSeconds}::int * interval '1 second')
-          ON CONFLICT (cache_key) DO UPDATE SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at`;
-      } catch {
-        // Cache failure leaves the live comparison usable.
-      }
+    async put(key, value, ttlSeconds) {
+      try { await kv.put(key, JSON.stringify(value), { expirationTtl: Math.max(60, ttlSeconds) }); } catch { /* fail open */ }
     },
   };
 }
 
-export type Cache = ReturnType<typeof cache>;
+export function memoryCache(): Cache {
+  const store = new Map<string, { value: string; expires: number }>();
+  return {
+    async get<T>(key: string) {
+      const hit = store.get(key);
+      return hit && hit.expires > Date.now() ? JSON.parse(hit.value) as T : null;
+    },
+    async put(key, value, ttlSeconds) {
+      store.set(key, { value: JSON.stringify(value), expires: Date.now() + ttlSeconds * 1000 });
+    },
+  };
+}

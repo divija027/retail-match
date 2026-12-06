@@ -17,8 +17,6 @@ button:disabled { cursor: progress; opacity: .65; }
 .shell { width: min(1080px, calc(100% - 64px)); margin-inline: auto; padding-bottom: 80px; }
 .brand-bar { display: flex; align-items: center; justify-content: space-between; min-height: 75px; border-bottom: 1px solid var(--line); }
 .wordmark { font-weight: 850; font-size: 1.12rem; letter-spacing: -.045em; }
-.pin { font-size: .82rem; color: var(--muted); }
-.pin strong { color: #29483b; padding-left: .3em; }
 .intro { max-width: 840px; margin: clamp(60px, 10vw, 130px) 0 58px; }
 h1 { margin: 0; font-family: Georgia, serif; font-weight: 500; font-size: clamp(2.8rem, 8vw, 6.2rem); line-height: .96; letter-spacing: -.07em; }
 .intro > p { margin: 20px 0 36px; font-size: 1.12rem; color: var(--muted); }
@@ -28,10 +26,6 @@ input { flex: 1; min-width: 0; border: 1px solid #b7c4b7; border-radius: 10px; b
 .url-row button { flex: none; border: 1px solid var(--green); border-radius: 10px; background: var(--green); color: white; padding: 14px 22px; font-weight: 750; }
 .url-row button span { margin-left: 5px; }
 .url-row button:hover { background: #034536; }
-.location-field { margin-top: 20px; }
-.location-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; }
-.location-row input { flex: 0 1 112px; padding: 8px 12px; }
-.location-row button { margin: 0; }
 .feedback { border-left: 3px solid #498e72; padding: 10px 15px; color: var(--muted); }
 .error { color: #922b24; border-color: #ab4a38; }
 .results { display: grid; gap: 28px; }
@@ -49,8 +43,10 @@ input { flex: 1; min-width: 0; border: 1px solid #b7c4b7; border-radius: 10px; b
 .card-footer { margin-top: 17px; }
 .status { border-radius: 25px; background: #edf0e9; padding: 4px 9px; color: #43564a; font-size: .76rem; font-weight: 680; }
 .status.in_stock { background: #d9eddf; color: #175139; }
-.status.out_of_stock, .status.not_deliverable { background: #f5e2db; color: #793326; }
-.status.unverified { background: #f7edce; color: #654301; }
+.status.out_of_stock { background: #f7edce; color: #654301; }
+.status.not_listed { background: transparent; border: 1px solid #b7c4b7; color: #4f6157; }
+.status.couldnt_check { background: #f5e2db; color: #793326; }
+.result-not_listed { background: #f8f7f1; }
 .price { margin: 0 0 3px; letter-spacing: -.06em; font-size: clamp(1.28rem, 2.5vw, 1.85rem); font-weight: 800; font-variant-numeric: tabular-nums; }
 .retry { margin-top: 14px; padding: 7px 10px; background: #fffef9; border: 1px solid #aabcb0; border-radius: 6px; color: var(--green); font-weight: 690; }
 @media (max-width: 620px) {
