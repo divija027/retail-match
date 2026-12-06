@@ -17,12 +17,21 @@
       "!/*/_next/static/*"
     ]
   },
+  "kv_namespaces": [
+    {
+      "binding": "CACHE",
+      "id": "cdf066b74e36487c8de83d8dbdab58e4"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  },
   "ratelimits": [
     {
       "name": "COMPARE_LIMIT",
       "namespace_id": "273602",
       "simple": {
-        "limit": 4,
+        "limit": 30,
         "period": 60
       }
     }

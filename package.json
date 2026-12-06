@@ -4,7 +4,6 @@
   "private": true,
   "packageManager": "pnpm@11.22.0",
   "dependencies": {
-    "@neondatabase/serverless": "^1.2.2",
     "@vinext/cloudflare": "^1.5.0",
     "react": "latest",
     "react-dom": "latest",
@@ -33,7 +32,8 @@
     "start": "wrangler dev --config dist/server/wrangler.json",
     "deploy": "vinext-cloudflare deploy --config dist/server/wrangler.json",
     "check-types": "tsc --noEmit",
-    "lint": "oxlint app lib tests proxy.ts",
-    "test:run": "node --test tests/*.test.ts"
+    "lint": "oxlint app lib tests eval proxy.ts",
+    "test:run": "node --test tests/*.test.ts",
+    "eval": "node --env-file-if-exists=.dev.vars eval/run.ts"
   }
 }

@@ -1,19 +1,185 @@
 import { z } from "zod";
-import { amazonShortUrl, amazonUrl, BLINKIT, BOAT, BOMBAY, CASIO, HAVELLS, listingKey, matchesHost, MYNTRA, normalized, productUrl, type Identity, type Observation, type Retailer } from "./domain.ts";
-import { parseIdentity, type ProductPage } from "./parse.ts";
+import { amazonShortUrl, amazonUrl } from "./domain.ts";
+
+// Flipkart and Myntra serve their page data to an honest client name; no browser imitation.
+const UA = "RetailMatch/1.0";
+export type SearchHit = { url: string; title: string; text: string };
+export type Attempt<T> = (signal: AbortSignal) => Promise<T | null>;
+
+export const within = (signal: AbortSignal, ms: number) => AbortSignal.any([signal, AbortSignal.timeout(ms)]);
+
+// Hedged requests: start the next provider when the current one fails or is still silent after hedgeMs.
+// The first usable answer wins and the others are cancelled.
+export function hedge<T>(attempts: Attempt<T>[], signal: AbortSignal, hedgeMs: number): Promise<T | null> {
+  return new Promise(resolve => {
+    if (signal.aborted) return resolve(null);
+    const stop = new AbortController();
+    const shared = AbortSignal.any([signal, stop.signal]);
+    let next = 0, running = 0, done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (value: T | null) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      stop.abort();
+      resolve(value);
+    };
+    const launch = () => {
+      clearTimeout(timer);
+      if (done) return;
+      if (next >= attempts.length) {
+        if (running === 0) finish(null);
+        return;
+      }
+      const attempt = attempts[next++];
+      running++;
+      attempt(shared).catch(() => null).then(value => {
+        running--;
+        if (value != null) finish(value);
+        else launch();
+      });
+      timer = setTimeout(launch, hedgeMs);
+    };
+    signal.addEventListener("abort", () => finish(null), { once: true });
+    launch();
+  });
+}
+
+const key = (name: string) => process.env[name] || null;
+
+async function json(response: Response): Promise<unknown> {
+  if (!response.ok) throw new Error("provider HTTP " + response.status);
+  return response.json();
+}
+
+export async function fetchHtml(url: string, signal: AbortSignal): Promise<string> {
+  const response = await fetch(url, { headers: { "User-Agent": UA, "Accept-Language": "en-IN,en;q=0.9", Accept: "text/html" }, signal });
+  if (!response.ok) throw new Error("HTTP " + response.status);
+  return response.text();
+}
+
+// maxAge lets Firecrawl serve its own cache: long for Amazon identity, short for stock.
+const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((done, fail) => {
+  const timer = setTimeout(done, ms);
+  signal.addEventListener("abort", () => { clearTimeout(timer); fail(signal.reason); }, { once: true });
+});
+
+export async function firecrawlHtml(url: string, signal: AbortSignal, maxAge: number): Promise<string | null> {
+  const token = key("FIRECRAWL_API_KEY");
+  if (!token) return null;
+  const scrape = () => fetch("https://api.firecrawl.dev/v2/scrape", {
+    method: "POST", signal, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify({ url, formats: ["rawHtml"], onlyMainContent: false, maxAge, timeout: 30_000, location: { country: "IN", languages: ["en-IN"] } }),
+  });
+  let response = await scrape();
+  if (response.status === 429) {
+    // Throttled (10 scrapes a minute on this plan): wait out Retry-After once, capped, because Firecrawl's raw page
+    // shows what Spidra's parse lacks (which child Amazon rendered, part numbers).
+    void response.body?.cancel().catch(() => {});
+    await sleep(Math.min(Number(response.headers.get("retry-after")) || 4, 8) * 1000, signal);
+    response = await scrape();
+  }
+  const body = await json(response);
+  const data = z.object({ data: z.object({ rawHtml: z.string(), metadata: z.object({ statusCode: z.number().optional() }).optional() }) }).parse(body).data;
+  return (data.metadata?.statusCode ?? 200) < 400 ? data.rawHtml : null;
+}
+
+export async function firecrawlSearch(query: string, signal: AbortSignal, limit = 10): Promise<SearchHit[]> {
+  const token = key("FIRECRAWL_API_KEY");
+  if (!token) throw new Error("Firecrawl is not configured");
+  const body = await json(await fetch("https://api.firecrawl.dev/v2/search", {
+    method: "POST", signal, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify({ query, limit, country: "IN", location: "India", sources: [{ type: "web" }], timeout: 15_000 }),
+  }));
+  const hits = z.object({ data: z.object({ web: z.array(z.object({ url: z.string(), title: z.string().nullish(), description: z.string().nullish() })).default([]) }) }).parse(body);
+  return hits.data.web.map(hit => ({ url: hit.url, title: hit.title ?? "", text: hit.description ?? "" }));
+}
+
+export async function tavilySearch(query: string, signal: AbortSignal, domains: string[] = [], max = 10): Promise<SearchHit[]> {
+  const token = key("TAVILY_API_KEY");
+  if (!token) throw new Error("Tavily is not configured");
+  const body = await json(await fetch("https://api.tavily.com/search", {
+    method: "POST", signal, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify({ query, max_results: max, search_depth: "basic", topic: "general", country: "india", ...(domains.length ? { include_domains: domains } : {}) }),
+  }));
+  const hits = z.object({ results: z.array(z.object({ url: z.string(), title: z.string().nullish(), content: z.string().nullish() })) }).parse(body);
+  return hits.results.map(hit => ({ url: hit.url, title: hit.title ?? "", text: hit.content ?? "" }));
+}
+
+// Context.dev's search is Google-backed like Firecrawl's and allows 30 searches a minute (Firecrawl: 10).
+export async function contextSearch(query: string, signal: AbortSignal): Promise<SearchHit[]> {
+  const token = key("CONTEXT_DEV_API_KEY");
+  if (!token) throw new Error("Context.dev is not configured");
+  const body = await json(await fetch("https://api.context.dev/v1/web/search", {
+    method: "POST", signal, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify({ query, numResults: 10, country: "in" }), // a site: operator returns more hits than includeDomains
+  }));
+  const hits = z.object({ results: z.array(z.object({ url: z.string(), title: z.string().nullish(), description: z.string().nullish() })) }).parse(body);
+  return hits.results.map(hit => ({ url: hit.url, title: hit.title ?? "", text: hit.description ?? "" }));
+}
+
+// Exa ranks by meaning as well as words, so it finds generic-titled listings by name or by one exact code.
+export async function exaSearch(query: string, signal: AbortSignal, domains: string[]): Promise<SearchHit[]> {
+  const token = key("EXA_API_KEY");
+  if (!token) throw new Error("Exa is not configured");
+  const body = await json(await fetch("https://api.exa.ai/search", {
+    method: "POST", signal, headers: { "x-api-key": token, "Content-Type": "application/json" },
+    body: JSON.stringify({ query, type: "auto", numResults: 10, includeDomains: domains }),
+  }));
+  const hits = z.object({ results: z.array(z.object({ url: z.string(), title: z.string().nullish() })) }).parse(body);
+  return hits.results.map(hit => ({ url: hit.url, title: hit.title ?? "", text: "" }));
+}
+
+// Parallel takes several phrasings in one request and allows 600 searches a minute; fast mode answers in about a second.
+export async function parallelSearch(queries: string[], objective: string, signal: AbortSignal, domains: string[]): Promise<SearchHit[]> {
+  const token = key("PARALLEL_API_KEY");
+  if (!token) throw new Error("Parallel is not configured");
+  const body = await json(await fetch("https://api.parallel.ai/v1/search", {
+    method: "POST", signal, headers: { "x-api-key": token, "Content-Type": "application/json" },
+    body: JSON.stringify({ objective, search_queries: queries.slice(0, 5), mode: "fast",
+      advanced_settings: { source_policy: { include_domains: domains }, max_results: 10, location: "in" } }),
+  }));
+  const hits = z.object({ results: z.array(z.object({ url: z.string(), title: z.string().nullish(), excerpts: z.array(z.string()).nullish() })) }).parse(body);
+  return hits.results.map(hit => ({ url: hit.url, title: hit.title ?? "", text: (hit.excerpts ?? []).join(" ").slice(0, 500) }));
+}
 
 const tinyPage = z.object({
-  results: z.array(z.object({ url: z.string(), final_url: z.string().optional(), title: z.string().nullable().optional(), text: z.string().max(600_000) })),
+  url: z.string(), final_url: z.string().nullish(), title: z.string().nullish(), text: z.string(),
+  unmatched_selectors: z.array(z.string()).nullish(),
 });
-const firePage = z.object({
-  data: z.object({
-    markdown: z.string().max(600_000),
-    metadata: z.object({ title: z.string().optional(), url: z.string().optional(), statusCode: z.number().optional() }),
-  }),
-});
+export type TinyPage = z.infer<typeof tinyPage>;
 
-export function within(signal: AbortSignal, ms: number) {
-  return AbortSignal.any([signal, AbortSignal.timeout(ms)]);
+// perUrlMs must stay under the caller's own timeout: TinyFish then returns the pages it has and lists the slow ones
+// in errors, instead of the whole batch being lost to one slow page.
+export async function tinyfishFetch(urls: string[], signal: AbortSignal, options: { selectors?: string[]; ttl?: number; perUrlMs?: number } = {}): Promise<TinyPage[]> {
+  const token = key("TINYFISH_API_KEY");
+  if (!token) throw new Error("TinyFish is not configured");
+  const body = await json(await fetch("https://api.fetch.tinyfish.ai", {
+    method: "POST", signal, headers: { "X-API-Key": token, "Content-Type": "application/json" },
+    body: JSON.stringify({ urls, format: "markdown", per_url_timeout_ms: options.perUrlMs ?? 25_000, ...(options.ttl !== undefined ? { ttl: options.ttl } : {}),
+      ...(options.selectors ? { include_selectors: options.selectors } : {}) }),
+  }));
+  return z.object({ results: z.array(tinyPage) }).parse(body).results;
+}
+
+const spidraJob = z.object({ status: z.string(), jobId: z.string().optional(), result: z.object({
+  data: z.array(z.object({ structuredData: z.unknown() })).optional(), content: z.unknown(),
+}).nullish() });
+
+// Spidra's Amazon parser returns structured JSON; wait:true answers in the same request when it can.
+export async function spidraAmazon(url: string, signal: AbortSignal): Promise<unknown> {
+  const token = key("SPIDRA_API_KEY");
+  if (!token) return null;
+  const headers = { Authorization: "Bearer " + token, "Content-Type": "application/json" };
+  let job = spidraJob.parse(await json(await fetch("https://api.spidra.io/api/scrape", {
+    method: "POST", signal, headers, body: JSON.stringify({ urls: [{ url }], output: "json", wait: true }),
+  })));
+  while (["queued", "waiting", "pending", "active", "running"].includes(job.status) && job.jobId) {
+    await new Promise(done => setTimeout(done, 2000));
+    if (signal.aborted) return null;
+    job = { ...spidraJob.parse(await json(await fetch("https://api.spidra.io/api/scrape/" + job.jobId, { headers, signal }))), jobId: job.jobId };
+  }
+  return job.status === "completed" ? job.result?.data?.[0]?.structuredData ?? job.result?.content ?? null : null;
 }
 
 export async function resolveAmazonLink(input: string, signal: AbortSignal) {
@@ -30,190 +196,4 @@ export async function resolveAmazonLink(input: string, signal: AbortSignal) {
     short = amazonShortUrl(destination);
   }
   return null;
-}
-
-async function data(response: Response): Promise<unknown> {
-  if (!response.ok) throw new Error("provider HTTP " + response.status);
-  return await response.json();
-}
-
-export async function search(query: string, signal: AbortSignal): Promise<string[]> {
-  const key = process.env.FIRECRAWL_API_KEY;
-  if (!key) throw new Error("Firecrawl credentials are unavailable");
-  const limit = 5;
-  const response = await fetch("https://api.firecrawl.dev/v2/search", {
-    method: "POST", headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
-    body: JSON.stringify({ query, location: "India", country: "IN", sources: [{ type: "web" }], limit, timeout: 3800 }),
-    signal: within(signal, 4100),
-  });
-  const result = z.object({ success: z.literal(true),
-    data: z.object({ web: z.array(z.unknown()).max(50).default([]) }),
-  }).parse(await data(response));
-  return result.data.web.slice(0, limit).flatMap(hit => {
-    const parsed = z.object({ url: z.string().max(2000) }).safeParse(hit);
-    return parsed.success ? [parsed.data.url] : [];
-  });
-}
-
-function validReturnedUrl(original: string, returned: string, retailer?: Retailer) {
-  if (retailer) {
-    if (!productUrl(original, retailer)) return false;
-    const destination = productUrl(returned, retailer);
-    if (!destination) return false;
-    if (listingKey(destination) === listingKey(original)) return true;
-    if (retailer.host !== "flipkart.com") return false;
-    const before = new URL(original);
-    const after = new URL(destination);
-    return !before.searchParams.has("pid")
-      && before.pathname.match(/\/p\/(itm[a-z0-9]+)\/?$/i)?.[1] === after.pathname.match(/\/p\/(itm[a-z0-9]+)\/?$/i)?.[1];
-  }
-  const actual = URL.parse(returned);
-  return actual && matchesHost(actual, "amazon.in") && amazonUrl(returned)?.split("?")[0] === original.split("?")[0];
-}
-
-async function tinyPageAt(url: string, signal: AbortSignal) {
-  const token = process.env.TINYFISH_API_KEY;
-  if (!token) return null;
-  const response = await fetch("https://api.fetch.tinyfish.ai", {
-    method: "POST", headers: { "X-API-Key": token, "Content-Type": "application/json" },
-    body: JSON.stringify({ urls: [url], format: "markdown", per_url_timeout_ms: 4500 }), signal,
-  });
-  return tinyPage.parse(await data(response)).results[0];
-}
-
-export async function tinyRead(url: string, signal: AbortSignal, retailer?: Retailer): Promise<ProductPage | null> {
-  const item = await tinyPageAt(url, signal);
-  if (!item || !validReturnedUrl(url, item.final_url ?? item.url, retailer)) return null;
-  return { url, title: item.title ?? "", text: item.text };
-}
-
-export async function fireRead(url: string, signal: AbortSignal, retailer?: Retailer, maxAge = retailer === CASIO ? 86_400_000 : 0): Promise<ProductPage | null> {
-  const token = process.env.FIRECRAWL_API_KEY;
-  if (!token) return null;
-  const response = await fetch("https://api.firecrawl.dev/v2/scrape", {
-    method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-    body: JSON.stringify({ url, formats: ["markdown"], onlyMainContent: true, location: { country: "IN", languages: ["en-IN"] }, maxAge }),
-    signal,
-  });
-  const result = firePage.parse(await data(response)).data;
-  if ((result.metadata.statusCode && result.metadata.statusCode >= 400)
-    || !result.metadata.url || !validReturnedUrl(url, result.metadata.url, retailer)) return null;
-  return { url, title: result.metadata.title ?? "", text: result.markdown };
-}
-
-const catalogProduct = z.object({
-  "@type": z.literal("Product"),
-  name: z.string().max(500),
-  brand: z.object({ name: z.string().max(100) }),
-  color: z.string().max(100).optional(),
-  offers: z.object({ price: z.coerce.number().positive().max(100_000_000),
-    priceCurrency: z.literal("INR"), availability: z.string().optional() }),
-});
-
-const myntraProduct = z.object({ pdpData: z.object({
-  id: z.number().int().positive(), name: z.string().max(500), brand: z.object({ name: z.string().max(100) }),
-  price: z.object({ discounted: z.number().positive().max(100_000_000) }),
-  sizes: z.array(z.object({ available: z.boolean() })).min(1).max(100),
-}) });
-
-export async function myntraWatchRead(input: string, signal: AbortSignal): Promise<Observation | null> {
-  const url = productUrl(input, MYNTRA);
-  if (!url) return null;
-  const target = new URL(url);
-  target.hostname = "www.myntra.com";
-  const response = await fetch(target, { redirect: "error", signal });
-  if (!response.ok || !validReturnedUrl(url, response.url || url, MYNTRA)) return null;
-  const html = await response.text();
-  const payload = html.match(/<script>\s*window\.__myx\s*=\s*(\{[\s\S]{1,400000}?\})\s*;?\s*<\/script>/)?.[1];
-  if (!payload) return null;
-  const parsed = myntraProduct.safeParse(JSON.parse(payload));
-  if (!parsed.success) return null;
-  const item = parsed.data.pdpData;
-  if (listingKey(url) !== MYNTRA.host + ":" + item.id) return null;
-  const identity = parseIdentity(item.name, ["Brand: " + item.brand.name,
-    ...(target.pathname.startsWith("/watches/") ? ["Product Type: Watch"] : [])]);
-  return { url: target.href, identity, offer: {
-    price: Math.round(item.price.discounted * 100), fee: null,
-    stock: item.sizes.some(size => size.available) ? "in_stock" : "out_of_stock",
-    delivery: "unknown", checkedSize: null, checkedAt: new Date().toISOString(),
-  } };
-}
-
-export async function catalogRead(url: string, retailer: Retailer, signal: AbortSignal): Promise<Observation | null> {
-  if (retailer !== HAVELLS && retailer !== BLINKIT) return null;
-  const response = await fetch(url, { redirect: "error", signal });
-  if (!response.ok || !validReturnedUrl(url, response.url || url, retailer)) return null;
-  const html = await response.text();
-  const blocks = html.matchAll(/<script\b[^>]{0,512}type=["']application\/ld\+json["'][^>]{0,256}>\s*([\s\S]{1,60000}?)<\/script>/gi);
-  for (const [, block] of blocks) {
-    let json: unknown;
-    try { json = JSON.parse(block); } catch { continue; }
-    const parsed = catalogProduct.safeParse(json);
-    if (!parsed.success) continue;
-    const product = parsed.data;
-    const identity = parseIdentity(product.name.replace(/&amp;/g, "&").trim(), [
-      "Brand: " + product.brand.name, ...(product.color ? ["Colour: " + product.color] : []),
-    ]);
-    const stock = retailer === BLINKIT ? "unknown" : product.offers.availability?.endsWith("/InStock") ? "in_stock"
-      : product.offers.availability?.endsWith("/OutOfStock") ? "out_of_stock" : "unknown";
-    return { url, identity, offer: {
-      price: Math.round(product.offers.price * 100), fee: null, stock, delivery: "unknown", checkedSize: null, checkedAt: new Date().toISOString(),
-    } };
-  }
-  return null;
-}
-
-async function shopifyProduct(ajax: URL, retailer: Retailer, signal: AbortSignal): Promise<unknown> {
-  const direct = await fetch(ajax, {
-    headers: { "Accept-Language": "en-IN", Accept: "application/json" }, redirect: "error", signal: within(signal, 1600),
-  }).then(data).catch(() => null);
-  if (direct) return direct;
-  const page = await tinyPageAt(ajax.href, signal);
-  const destination = page && URL.parse(page.final_url ?? page.url);
-  if (!destination || !matchesHost(destination, retailer.host) || destination.pathname !== ajax.pathname) return null;
-  return JSON.parse(page.text.replace(/\\([_*|])/g, "$1"));
-}
-
-export async function shopifyRead(input: string, retailer: Retailer, source: Identity, signal: AbortSignal): Promise<Observation | null> {
-  if (retailer !== BOAT && retailer !== BOMBAY) return null;
-  const canonical = productUrl(input, retailer);
-  if (!canonical) return null;
-  const sku = retailer === BOMBAY && source.model !== source.modelName ? source.model : null;
-  if (!source.colour && !source.productCode && !sku) return null;
-  const url = new URL(new URL(canonical).pathname.replace(/\/$/, ""), "https://www." + retailer.host);
-  const ajax = new URL(url);
-  ajax.pathname += ".js";
-  ajax.search = "?country=IN&currency=INR";
-  const parsed = z.object({
-    title: z.string().max(500),
-    options: z.array(z.object({ name: z.string(), position: z.number().int().min(1).max(3) })).max(3),
-    variants: z.array(z.object({
-      id: z.number().int().positive(), options: z.array(z.string().max(160)).max(3),
-      barcode: z.string().max(30).nullish(), price: z.number().int().nonnegative(), available: z.boolean(),
-      sku: z.string().max(140).nullish(),
-    })).max(250),
-  }).safeParse(await shopifyProduct(ajax, retailer, signal));
-  if (!parsed.success) return null;
-  const product = parsed.data;
-  const option = product.options.find(value => /^colou?r$/i.test(value.name));
-  const matches = product.variants.filter(variant => {
-    const colour = option && variant.options[option.position - 1];
-    if (sku && variant.sku) return normalized(sku) === normalized(variant.sku);
-    return (variant.barcode && source.productCode === variant.barcode.padStart(14, "0"))
-      || (source.colour && colour && normalized(source.colour) === normalized(colour));
-  });
-  if (matches.length !== 1) return null;
-  const [variant] = matches;
-  const sameSku = sku && variant.sku && normalized(sku) === normalized(variant.sku);
-  const colour = (option && variant.options[option.position - 1]) || (sameSku ? source.colour : null);
-  const facts = ["Brand: " + retailer.name, ...(colour ? ["Colour: " + colour] : []),
-    ...(sameSku ? ["Item model number: " + variant.sku] : []), ...(variant.barcode ? ["GTIN: " + variant.barcode] : [])];
-  url.searchParams.set("variant", String(variant.id));
-  return {
-    url: url.toString(), identity: parseIdentity(product.title, facts),
-    offer: {
-      price: variant.price, fee: null, stock: variant.available ? "in_stock" : "out_of_stock",
-      delivery: "unknown", checkedSize: null, checkedAt: new Date().toISOString(),
-    },
-  };
 }
